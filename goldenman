@@ -1,0 +1,2018 @@
+#!/usr/bin/env bash
+# GROTAXE Golden Image Manager for Linux (Bash 4.4+).
+# PATCH #003.5 — Product Logo Refinement
+set -uo pipefail
+shopt -s nullglob
+unset CDPATH
+UI_LOCALE=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}
+export LC_ALL=C
+
+TITLE='GROTAXE Golden Image Manager (v.0.1.0)'
+VERSION=0.1.0
+REVISION=003.5
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# Console theme. Color roles are shared by every screen and never used in
+# technical files. TTY detection requires both output streams to be terminals.
+declare -A ui_colors=()
+ui_cols=80 ui_rows=24 ui_draw=0 ui_tty=0 ui_reset=
+ui_fill='#' ui_empty='.' ui_line='-'
+ui_compact=0 force_compact=0 ui_theme=orange
+
+theme_init() {
+  local colors=0 role r g b indexed basic colorterm=${COLORTERM:-} probed=0
+  if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb ]]; then
+    ui_tty=1
+    if [[ ${UI_LOCALE,,} == *utf-8* || ${UI_LOCALE,,} == *utf8* ]] &&
+        [[ ${GOLDENMAN_ASCII:-0} != 1 ]]; then
+      ui_fill='█' ui_empty='░' ui_line='─'
+    fi
+    if [[ ! ${NO_COLOR+x} && $ui_theme != plain ]]; then
+      if have tput && colors=$(tput colors 2>/dev/null); then probed=1; fi
+      [[ $colors =~ ^[0-9]+$ ]] || colors=0
+      if [[ ${colorterm,,} == truecolor || ${colorterm,,} == 24bit ]]; then colors=16777216
+      elif [[ ${TERM:-} == *256color && $colors -lt 256 ]]; then colors=256
+      elif (( ! probed )) && [[ ${TERM:-} == xterm* || ${TERM:-} == screen* ||
+          ${TERM:-} == tmux* || ${TERM:-} == linux ]]; then colors=16; fi
+    fi
+  fi
+  if (( colors >= 8 )); then
+    ui_draw=1 ui_reset=$'\e[0m'
+    while read -r role r g b indexed basic; do
+      if (( colors >= 16777216 )); then
+        printf -v "ui_colors[$role]" '\e[38;2;%s;%s;%sm' "$r" "$g" "$b"
+      elif (( colors >= 256 )); then
+        printf -v "ui_colors[$role]" '\e[38;5;%sm' "$indexed"
+      else
+        printf -v "ui_colors[$role]" '\e[%sm' "$basic"
+      fi
+    done <<'PALETTE'
+amber 255 176 0 214 33
+orange 255 107 0 202 31
+gold 255 209 102 221 93
+green 114 224 140 114 92
+cyan 86 207 225 80 96
+blue 93 169 255 75 94
+yellow 245 213 71 221 33
+red 255 85 85 203 91
+white 232 232 232 254 97
+grey 136 146 158 246 37
+border 65 65 73 239 90
+PALETTE
+  fi
+  terminal_width
+}
+
+terminal_width() {
+  local width='' height='' measured
+  if (( ui_tty )); then
+    if [[ -t 0 ]] && have stty && measured=$(stty size 2>/dev/null); then
+      read -r height width <<< "$measured"
+    elif have tput; then
+      width=$(tput cols 2>/dev/null) || width=
+      height=$(tput lines 2>/dev/null) || height=
+    fi
+  fi
+  width=${width:-${COLUMNS:-80}}
+  height=${height:-${LINES:-24}}
+  [[ $width =~ ^[1-9][0-9]{0,3}$ ]] || width=80
+  [[ $height =~ ^[1-9][0-9]{0,3}$ ]] || height=24
+  ui_cols=$width
+  ui_rows=$height
+  ui_compact=$force_compact
+  if (( width < 60 || height < 28 )); then ui_compact=1; fi
+}
+
+paint() {
+  local role=$1 color
+  case $ui_theme:$role in
+    green:amber|green:orange|green:gold) role=green ;;
+    amber:cyan|amber:blue|amber:green|amber:orange) role=amber ;;
+  esac
+  color=${ui_colors[$role]:-}
+  if [[ -n $color ]]; then printf '%s%s%s' "$color" "$2" "$ui_reset"
+  else printf '%s' "$2"; fi
+}
+
+status_line() {
+  paint "$1" "[$2]"
+  printf ' %s\n' "$3"
+}
+
+info()       { status_line cyan ' i' "$*"; }
+ok()         { status_line green OK "$*"; }
+processing() { status_line blue '>>' "$*"; }
+pending()    { status_line grey -- "$*"; }
+warn()       { status_line yellow '!!' "$*" >&2; }
+error()      { status_line red XX "$*" >&2; }
+fail() { error "$@"; exit 1; }
+
+repeat_glyph() {
+  local pad
+  printf -v pad '%*s' "$2" ''
+  printf '%s' "${pad// /$1}"
+}
+
+section() {
+  local title=$1 width=$((ui_cols - 1))
+  (( width > 78 )) && width=78
+  if (( ui_compact && width > 32 )); then width=32; fi
+  printf '\n'
+  paint orange '[+]'
+  printf ' '
+  paint "${2:-amber}" "$title"
+  printf '\n'
+  paint border "$(repeat_glyph "$ui_line" "$width")"
+  printf '\n'
+}
+
+logo() {
+  printf '\n'
+  if (( ! ui_compact )) && [[ $ui_fill == '█' ]]; then
+    paint orange '▄▀▀▀▀ ▄▀▀▀▄ █     █▀▀▀▄ █▀▀▀▀ █▄  █ █▄ ▄█ ▄▀▀▀▄ █▄  █'; printf '\n'
+    paint amber  '█ ▄▄▄ █   █ █     █   █ █▀▀▀  █ ▀▄█ █ ▀ █ █▀▀▀█ █ ▀▄█'; printf '\n'
+    paint gold   '▀▄▄▄█ ▀▄▄▄▀ █▄▄▄▄ █▄▄▄▀ █▄▄▄▄ █   █ █   █ █   █ █   █'; printf '\n'
+  else
+    paint orange '[::'; paint gold ' GOLDENMAN '; paint orange '::]'
+    printf '\n'
+  fi
+  paint gold 'GOLDEN IMAGE MANAGER'
+  printf '\nVERSION %s\n' "$VERSION"
+  paint grey 'GROTAXE SYSTEM UTILITIES'
+  printf '\n'
+}
+
+field() {
+  local label value role=${3:-white} width=${field_width:-16} indent room cut
+  printf -v label '%-*s' "$width" "$1"
+  value=$(show_path "${2:-N/A}")
+  indent=$((${#label} + 3))
+  paint grey "$label"
+  if (( ui_tty && ui_cols - indent < 8 )); then
+    printf ' :\n  '
+    indent=2
+  else
+    printf ' : '
+  fi
+  room=$((ui_cols - indent))
+  if (( ui_tty && room >= 4 )); then
+    while (( ${#value} > room )); do
+      cut=$room
+      # In the C locale, byte length bounds display width. Keep UTF-8
+      # continuation bytes with the character at the next line boundary.
+      while (( cut > 0 )) && [[ ${value:cut:1} == [$'\x80'-$'\xbf'] ]]; do
+        (( cut -= 1 ))
+      done
+      (( cut > 0 )) || cut=$room
+      paint "$role" "${value:0:cut}"
+      printf '\n%*s' "$indent" ''
+      value=${value:cut}
+    done
+  fi
+  paint "$role" "$value"
+  printf '\n'
+}
+
+menu_item() {
+  paint orange "[$1]"
+  printf ' %s\n' "$2"
+}
+
+prompt() {
+  local message=$1 reply_var=$2
+  if [[ -t 0 ]]; then paint cyan "$message"; fi
+  if [[ ${3:-} == literal ]]; then IFS= read -r "$reply_var" || return
+  else read -r "$reply_var" || return; fi
+  if [[ ${3:-} != literal && ${!reply_var} == $'\e' ]]; then printf -v "$reply_var" '%s' b; fi
+}
+
+confirm() {
+  local reply
+  if [[ $1 != CONFIRM* ]]; then printf '%s\n' "$1"; fi
+  prompt "${2:-CONFIRM} [y/N] > " reply && [[ $reply == [yY] ]]
+}
+
+screen_back() {
+  local reply
+  printf '\n[B] BACK\n'
+  while prompt 'SELECT OPTION > ' reply; do
+    case $reply in [bBqQ]|'') return 0 ;; *) warn 'Use B to return.' ;; esac
+  done
+}
+
+progress_bar() {
+  local scale=$1 role=$2 segments=$((ui_cols / 3)) ticks filled remainder partial=''
+  local -a fractions=('' '▏' '▎' '▍' '▌' '▋' '▊' '▉')
+  (( segments > 28 )) && segments=28
+  (( segments < 4 )) && segments=4
+  if (( scale < 0 )); then scale=0; elif (( scale > 1000 )); then scale=1000; fi
+  ticks=$((scale * segments * 8 / 1000))
+  if (( scale > 0 && ticks == 0 )); then ticks=1; fi
+  filled=$((ticks / 8))
+  remainder=$((ticks % 8))
+  if (( remainder )); then
+    if [[ $ui_fill == '█' ]]; then partial=${fractions[remainder]}; else partial='+'; fi
+  fi
+  printf '['
+  paint "$role" "$(repeat_glyph "$ui_fill" "$filled")$partial"
+  paint border "$(repeat_glyph "$ui_empty" "$((segments - filled - (remainder != 0)))")"
+  printf '] %s' "${3:-$(($1 / 10))%}"
+}
+
+duration() {
+  local seconds=$1
+  (( seconds >= 0 )) || seconds=0
+  printf '%02d:%02d:%02d' "$((seconds / 3600))" "$((seconds / 60 % 60))" "$((seconds % 60))"
+}
+
+as_root() {
+  if (( EUID == 0 )); then "$@"; else "$elevate" "$@"; fi
+}
+
+show_path() {
+  if [[ $1 == *[[:cntrl:]]* ]]; then printf '%q' "$1"; else printf '%s' "$1"; fi
+}
+
+human_bytes() {
+  local formatted
+  if [[ ! $1 =~ ^[0-9]+$ ]]; then printf 'N/A'
+  elif (( $1 < 1024 )); then printf '%s B' "$1"
+  elif formatted=$(numfmt --to=iec-i --format='%.1f' --round=nearest -- "$1") &&
+      [[ $formatted =~ ^([0-9]+\.[0-9])([[:alpha:]]+)$ ]]; then
+    printf '%s %sB' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else printf '%s B' "$1"; fi
+}
+
+valid_index() {
+  [[ $1 =~ ^[1-9][0-9]{0,8}$ ]] && (( $1 <= $2 ))
+}
+
+physical_directory() (
+  cd -P -- "$1" && printf '%s\0' "$PWD"
+)
+
+system_name() (
+  local release name version rest before after includes_version
+  for release in /etc/os-release /usr/lib/os-release; do
+    [[ -r $release ]] || continue
+    unset PRETTY_NAME NAME VERSION VERSION_ID
+    # os-release is a system-supplied, shell-compatible data file.
+    . "$release" || continue
+    name=${PRETTY_NAME:-${NAME:-}}
+    [[ -n $name ]] || continue
+    version=${VERSION_ID:-${VERSION:-}}
+    if [[ -n $version ]]; then
+      rest=$name includes_version=0
+      while [[ $rest == *"$version"* ]]; do
+        before=${rest%%"$version"*}
+        after=${rest#*"$version"}
+        if [[ ${before: -1} != [[:alnum:]] && ${after:0:1} != [0-9] ]]; then
+          includes_version=1
+          break
+        fi
+        rest=$after
+      done
+      if (( ! includes_version )); then name+=" $version"; fi
+    fi
+    printf '%s\n' "$name"
+    return
+  done
+  uname -s
+)
+
+# Resolve the filesystem actually visible at a path. Raw findmnt output
+# hex-escapes spaces, backslashes and other unsafe characters.
+read_mount() {
+  local record target source uuid partuuid mount_id field
+  mount_path= mount_vfs=
+  record=$(findmnt -knrv -T "$1" -o ID,TARGET,SOURCE,FSTYPE,MAJ:MIN,FS-OPTIONS,VFS-OPTIONS,UUID) || return 1
+  read -r mount_id target source mount_type mount_number mount_options mount_vfs uuid <<< "$record"
+  [[ -n $mount_id && -n $target && -n $source ]] || return 1
+  printf -v mount_path '%b' "$target"
+  printf -v mount_source '%b' "$source"
+  if [[ ! -b $mount_source && $mount_number =~ ^[0-9]+:[0-9]+$ ]]; then
+    # Some kernels report /dev/root, which may lack a userspace device node.
+    mount_source="/dev/block/$mount_number"
+    if [[ ! -b $mount_source && -r /sys/dev/block/$mount_number/uevent ]]; then
+      while IFS= read -r field; do
+        if [[ $field == DEVNAME=* ]]; then mount_source="/dev/${field#DEVNAME=}"; break; fi
+      done < "/sys/dev/block/$mount_number/uevent"
+    fi
+  fi
+  [[ -b $mount_source ]] || return 1
+  mount_session="BOOT=$boot_id,MOUNT=$mount_id"
+  if [[ -z $uuid ]]; then
+    uuid=$(lsblk -dnro UUID -- "$mount_source" 2>/dev/null) || uuid=
+  fi
+  if [[ -n $uuid ]]; then
+    mount_key="UUID=$uuid"
+  else
+    partuuid=$(lsblk -dnro PARTUUID -- "$mount_source" 2>/dev/null) || partuuid=
+    # Without a stable identifier, require the same mount instance on this boot.
+    mount_key=${partuuid:+PARTUUID=$partuuid}
+    mount_key=${mount_key:-$mount_session}
+  fi
+}
+
+check_mount() {
+  local partuuid
+  [[ -n $3 && -d $1 ]] && read_mount "$1" && [[ $mount_path == "$2" ]] || return 1
+  [[ $mount_key == "$3" ]] && return 0
+  # An older record may have used a weaker identifier when UUID was unavailable.
+  case $3 in
+    PARTUUID=*)
+      partuuid=$(lsblk -dnro PARTUUID -- "$mount_source" 2>/dev/null) &&
+        [[ -n $partuuid && PARTUUID=$partuuid == "$3" ]] ;;
+    BOOT=*) [[ $mount_session == "$3" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Keep the working directory on the chosen mount. Relative writes cannot
+# fall through to the underlying directory if the mount is detached.
+enter_destination() {
+  cd -P -- "$1" && [[ $PWD == "$1" && . -ef "$1" ]] && check_mount "$@"
+}
+
+write_record() {
+  local file=$1 temp
+  shift
+  temp=$(mktemp -- "$state_dir/.state.XXXXXXXX") || return 1
+  if ! { printf '%s\0' "$@" > "$temp" && sync -- "$temp" && mv -fT -- "$temp" "$file"; }; then
+    rm -f -- "$temp"
+    return 1
+  fi
+}
+
+record_backup_time() {
+  local completed fingerprint
+  completed=$(date -Is) &&
+    fingerprint=$(TZ=UTC0 stat -c '%d:%i:%z' -- "$state_dir/destination") &&
+    write_record "$state_dir/last-backup" "$completed" "$fingerprint"
+}
+
+last_backup_time() {
+  local completed recorded_fingerprint fingerprint
+  [[ -f $state_dir/destination && ! -L $state_dir/destination &&
+     -f $state_dir/last-backup && ! -L $state_dir/last-backup ]] || return
+  { IFS= read -r -d '' completed && IFS= read -r -d '' recorded_fingerprint; } < "$state_dir/last-backup" || return
+  [[ $completed =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || return
+  fingerprint=$(TZ=UTC0 stat -c '%d:%i:%z' -- "$state_dir/destination" 2>/dev/null) || return
+  [[ $recorded_fingerprint == "$fingerprint" ]] || return
+  printf '%s %s' "${completed:0:10}" "${completed:11:8}"
+}
+
+load_destination() {
+  local record_file=$state_dir/destination selection='Last successful backup'
+  local -a record=()
+  current_dir=$invocation_dir
+  current_mount=$invocation_mount
+  current_key=$invocation_key
+  current_state='Invocation directory'
+  if [[ -n $session_dir ]]; then
+    current_dir=$session_dir current_mount=$session_mount current_key=$session_key
+    current_state='Current session'
+    return
+  fi
+  if [[ -e $state_dir/preferred || -L $state_dir/preferred ]]; then
+    record_file=$state_dir/preferred selection='Saved preference'
+  fi
+  if [[ -e $record_file || -L $record_file ]]; then
+    if [[ ! -L $record_file && -f $record_file ]] &&
+        mapfile -d '' -t record < "$record_file" &&
+        (( ${#record[@]} == 3 )) && [[ ${record[0]} == /* && ${record[1]} == /* && -n ${record[2]} ]]; then
+      current_dir=${record[0]} current_mount=${record[1]} current_key=${record[2]}
+      current_state=$selection
+    else
+      current_dir='(unknown path)' current_mount= current_key=
+      current_state="$selection (unavailable)"
+    fi
+  fi
+}
+
+unavailable_destination() {
+  error "Backup folder unavailable: $(show_path "$current_dir")"
+  info 'Mount the medium at its original path or choose a folder in option 4.'
+}
+
+storage_metrics() {
+  local rows computed
+  storage_total= storage_used= storage_free= storage_pct= storage_pct_label=
+  rows=$(df -B1 --output=size,used,avail,pcent -- "$1") || return 1
+  read -r storage_total storage_used storage_free _ <<< "${rows#*$'\n'}"
+  # df's utilization denominator excludes reserved space. Use its unrounded
+  # byte counts, and keep the filesystem capacity as a separate number.
+  if [[ $storage_used =~ ^[0-9]+$ && $storage_free =~ ^-?[0-9]+$ ]] &&
+      computed=$(awk -v u="$storage_used" -v a="$storage_free" 'BEGIN {
+        if (u + a <= 0) exit 1
+        scale = int(1000 * u / (u + a))
+        if (u > 0 && scale == 0) printf "1 <0.1%%"
+        else if (scale == 0) printf "0 0%%"
+        else printf "%.0f %.1f%%", scale, scale / 10
+      }'); then
+    read -r storage_pct storage_pct_label <<< "$computed"
+  fi
+}
+
+storage_bar() {
+  local role=green
+  if [[ ! $1 =~ ^[0-9]+$ ]]; then field 'Utilization' 'N/A'; return; fi
+  if (( $1 >= 950 )); then role=red
+  elif (( $1 >= 800 )); then role=yellow
+  elif (( $1 >= 600 )); then role=amber; fi
+  printf '  '
+  progress_bar "$1" "$role" "$2"
+  printf '\n'
+}
+
+storage_summary() {
+  local storage_total='' storage_used='' storage_free='' storage_pct='' storage_pct_label='' available reserved
+  storage_metrics "$1" || :
+  storage_bar "$storage_pct" "$storage_pct_label"
+  if [[ $storage_free == -* ]]; then available='0 B (overcommitted)'
+  else available=$(human_bytes "$storage_free"); fi
+  if (( ui_cols >= 72 && ! ui_compact )) && [[ ${2:-} != reserved ]]; then
+    printf '  Total %s  |  Used %s  |  Available %s\n' \
+      "$(human_bytes "$storage_total")" "$(human_bytes "$storage_used")" "$available"
+  else
+    field 'Total capacity' "$(human_bytes "$storage_total")"
+    field 'Used space' "$(human_bytes "$storage_used")"
+    field 'Available space' "$available"
+  fi
+  if [[ ${2:-} == reserved && $storage_total =~ ^[0-9]+$ && $storage_used =~ ^[0-9]+$ &&
+      $storage_free =~ ^-?[0-9]+$ ]]; then
+    reserved=$((storage_total - storage_used - storage_free))
+    if (( reserved > 0 )); then field 'Reserved / unavailable' "$(human_bytes "$reserved")"; fi
+  fi
+}
+
+physical_devices() {
+  local -a disks=() disk_numbers=() disk_wwns=()
+  local disk result=''
+  if load_backing_disks; then
+    for disk in "${disks[@]}"; do result+="${result:+, }$disk"; done
+  fi
+  printf '%s' "${result:-N/A}"
+}
+
+filesystem_access() {
+  if [[ ,$mount_options, == *,ro,* || ,$mount_vfs, == *,ro,* ]]; then printf 'READ ONLY'
+  elif [[ ,$mount_options, == *,rw,* && ,$mount_vfs, == *,rw,* ]]; then printf 'READ / WRITE'
+  else printf 'UNKNOWN'; fi
+}
+
+directory_access() {
+  local target=$1 parent=$1
+  while [[ ! -e $parent && ! -L $parent && $parent != / ]]; do
+    parent=${parent%/*}
+    parent=${parent:-/}
+  done
+  if [[ -d $parent && ! -x $parent ]]; then printf 'ACCESS DENIED'
+  elif [[ ! -d $target ]]; then printf 'DIRECTORY MISSING'
+  elif [[ ! -r $target || ! -x $target ]]; then printf 'ACCESS DENIED'
+  elif [[ -w $target ]]; then printf 'WRITABLE'
+  else printf 'WRITE DENIED'; fi
+}
+
+destination_health() {
+  local access_path=$current_dir
+  health_mount=UNAVAILABLE health_fs=UNKNOWN health_dir='N/A'
+  [[ $current_dir == /* && -n $current_key ]] || return 0
+  health_dir=$(directory_access "$access_path")
+  if ! read_mount "$current_mount" 2>/dev/null; then
+    if [[ $mount_path == "$current_mount" ]]; then health_mount=REPLACED
+    elif [[ $mount_path || $(directory_access "$current_mount") == 'DIRECTORY MISSING' ]]; then health_mount=OFFLINE; fi
+  elif [[ $mount_path != "$current_mount" ]]; then
+    health_mount=OFFLINE
+  elif ! check_mount "$current_mount" "$current_mount" "$current_key" 2>/dev/null; then
+    health_mount=REPLACED
+  elif [[ -d $current_dir ]] && read_mount "$current_dir" 2>/dev/null &&
+      [[ $mount_path != "$current_mount" ]]; then
+    health_mount=REPLACED
+  else
+    health_mount=ONLINE
+    check_mount "$current_mount" "$current_mount" "$current_key" 2>/dev/null || { health_mount=UNAVAILABLE; return; }
+    health_fs=$(filesystem_access)
+    return
+  fi
+  # The visible directory may belong to the underlying root or a new device.
+  health_dir='N/A'
+}
+
+storage_access_fields() {
+  local mount_color=red dir_color=yellow fs_color=yellow
+  [[ $health_mount == ONLINE ]] && mount_color=green
+  [[ $health_dir == WRITABLE ]] && dir_color=green
+  [[ $health_fs == 'READ / WRITE' ]] && fs_color=green
+  field 'Mount status' "$health_mount" "$mount_color"
+  field 'Filesystem access' "$health_fs" "$fs_color"
+  field 'Directory access' "$health_dir" "$dir_color"
+}
+
+dashboard_storage() {
+  local health_mount health_fs health_dir token latest
+  local source_device=$auto_source source_number=$auto_number source_wwn=$auto_wwn
+  local -a disks=() disk_numbers=() disk_wwns=()
+  latest=$(last_backup_time) || latest=
+  destination_health
+  storage_access_fields
+  if [[ $health_mount != ONLINE ]]; then
+    field 'Storage usage' 'N/A'
+    field Images 'N/A'
+    field 'Last backup' "$latest"
+    return
+  fi
+  if [[ -n $source_number ]] && load_backing_disks && disks_overlap; then
+    field 'Backup safety' 'SAME SOURCE DISK' red
+  elif [[ $health_fs == 'READ ONLY' ]]; then
+    warn 'Select a writable filesystem for a new image.'
+  elif [[ $health_dir == 'WRITE DENIED' ]]; then
+    warn 'Select a writable directory on this device.'
+  fi
+  storage_summary "$current_mount"
+  if token=$(stat -c '%d:%i:%y' -- "$current_dir" 2>/dev/null) && [[ -r $current_dir && -x $current_dir ]]; then
+    token="$current_dir:$current_key:$token"
+    if [[ $token != "$dashboard_token" ]]; then
+      dashboard_token=$token
+      dashboard_count=$(
+        enter_destination "$current_dir" "$current_mount" "$current_key" 2>/dev/null || exit
+        local -a snapshots
+        snapshot_files
+        printf '%s' "${#snapshots[@]}"
+      )
+    fi
+    field Images "$dashboard_count"
+  else
+    field Images 'N/A'
+  fi
+  field 'Last backup' "$latest"
+}
+
+show_status() (
+  section 'STORAGE STATUS'
+  local health_mount health_fs health_dir field_width=18
+  destination_health
+  field 'Backup folder' "$current_dir" cyan
+  storage_access_fields
+  if [[ $health_mount != ONLINE ]]; then
+    field 'Storage usage' 'N/A'
+    field 'Measurement' UNAVAILABLE yellow
+    return
+  fi
+  local label bytes uuid='' raw_label rows image size total=0 measurement=COMPLETE image_partial=''
+  local -a snapshots
+  raw_label=$(lsblk -dnro LABEL -- "$mount_source") || raw_label=
+  printf -v label '%b' "$raw_label"
+  if [[ $mount_key == UUID=* ]]; then uuid=${mount_key#UUID=}; fi
+  field 'Physical device' "$(physical_devices)"
+  field 'Partition / device' "$mount_source"
+  field Filesystem "$mount_type"
+  field Mountpoint "$mount_path" cyan
+  field 'Volume label' "$label"
+  field UUID "$uuid"
+  section 'STORAGE CAPACITY'
+  field_width=22
+  storage_summary "$current_mount" reserved
+  field_width=18
+  section 'BACKUP DIRECTORY'
+  if ! enter_destination "$current_dir" "$current_mount" "$current_key" 2>/dev/null || [[ ! -r . || ! -x . ]]; then
+    field 'Accessible usage' 'N/A'
+    field 'Image size' 'N/A'
+    field 'Images' 'N/A'
+    field 'Measurement' UNAVAILABLE yellow
+    return
+  fi
+  rows=$(du -sx -B1 -- . 2>/dev/null) || measurement=PARTIAL
+  read -r bytes _ <<< "$rows"
+  [[ $bytes =~ ^[0-9]+$ ]] || measurement=UNAVAILABLE
+  field 'Accessible usage' "$(human_bytes "$bytes")"
+  snapshot_files
+  for image in "${snapshots[@]}"; do
+    if size=$(stat -c %s -- "$image" 2>/dev/null) && [[ $size =~ ^[0-9]+$ ]]; then
+      (( total += size ))
+    else
+      image_partial=' (partial)'
+      if [[ $measurement == COMPLETE ]]; then measurement=PARTIAL; fi
+    fi
+  done
+  field 'Image size' "$(human_bytes "$total")$image_partial"
+  field Images "${#snapshots[@]}"
+  if [[ $measurement == COMPLETE ]]; then field Measurement COMPLETE green
+  else
+    field Measurement "$measurement" yellow
+    warn 'Restricted or unavailable entries may be missing from the measurement.'
+  fi
+)
+
+snapshot_files() {
+  local file
+  snapshots=()
+  for file in GOLDENMAN_*.img.gz PEPELATS_emmc_*.img.gz; do
+    if [[ -f $file && ! -L $file ]]; then snapshots+=("$file"); fi
+  done
+}
+
+snapshot_order() {
+  local file value row
+  local -a order=(-k1,1nr)
+  case $1 in
+    oldest) order=(-k1,1n) ;;
+    filename) order=(-k2,2) ;;
+    size) order=(-k1,1nr) ;;
+  esac
+  for file in "${snapshots[@]}"; do
+    case $1 in
+      filename) value=0 ;;
+      size) value=$(stat -c %s -- "$file") || value=0 ;;
+      *) value=$(stat -c %Y -- "$file") || value=0 ;;
+    esac
+    printf '%s\t%s\0' "$value" "$file"
+  done | sort -z -t $'\t' "${order[@]}" -k2,2 | while IFS= read -r -d '' row; do
+    printf '%s\0' "${row#*$'\t'}"
+  done
+}
+
+snapshot_stamp() {
+  [[ -f $1 && ! -L $1 ]] && stat -c '%d:%i:%s:%y:%z' -- "$1"
+}
+
+snapshot_fingerprint() {
+  local file=$1 image_stamp sha_stamp manifest_stamp
+  image_stamp=$(snapshot_stamp "$file") || return 1
+  sha_stamp=$(snapshot_stamp "$file.sha256") || sha_stamp=-
+  manifest_stamp=$(snapshot_stamp "$file.manifest.txt") || manifest_stamp=-
+  printf '%s|%s|%s' "$image_stamp" "$sha_stamp" "$manifest_stamp"
+}
+
+verification_path() {
+  local digest
+  digest=$(printf '%s\0' "$current_dir" "$current_key" "$1" | sha256sum) || return
+  printf '%s/verify-%s' "$state_dir" "${digest%% *}"
+}
+
+last_verification() {
+  local path stamp
+  local -a record=()
+  path=$(verification_path "$1") || return
+  [[ -f $path && ! -L $path ]] || return
+  mapfile -d '' -t record < "$path"
+  (( ${#record[@]} == 3 )) || return
+  stamp=$(snapshot_fingerprint "$1") || return
+  if [[ $stamp == "${record[0]}" && ${record[1]} =~ ^(PASS|FAIL|INCOMPLETE)$ ]]; then
+    printf '%s (%s)' "${record[1]}" "${record[2]}"
+  fi
+}
+
+snapshot_row() {
+  local i=$1 file=$2 metadata size timestamp checked checks='CHECKSUM MISSING' manifest='MANIFEST MISSING' log='LOG MISSING'
+  metadata=$(stat -c '%s %y' -- "$file") || metadata=
+  read -r size timestamp <<< "$metadata"
+  [[ ! -L $file.sha256 && -f $file.sha256 ]] && checks='CHECKSUM PRESENT'
+  [[ ! -L $file.manifest.txt && -f $file.manifest.txt ]] && manifest='MANIFEST PRESENT'
+  [[ ! -L ${file%.img.gz}.log && -f ${file%.img.gz}.log ]] && log='LOG PRESENT'
+  paint orange "[$i]"
+  printf ' %s\n' "$(show_path "$file")"
+  if (( ui_cols >= 82 )); then
+    printf '    %-16s  %9s  %s / %s / %s\n' "${timestamp:0:16}" \
+      "$(human_bytes "$size")" "$checks" "$manifest" "$log"
+  else
+    printf '    %s   %s\n' "${timestamp:0:16}" "$(human_bytes "$size")"
+    printf '    %s\n' "$checks"
+    printf '    %s / %s\n' "$manifest" "$log"
+  fi
+  checked=$(last_verification "$file")
+  if [[ -n $checked ]]; then field 'Last verification' "$checked"; fi
+}
+
+snapshot_library_view() (
+  section 'SNAPSHOT LIBRARY'
+  if ! enter_destination "$current_dir" "$current_mount" "$current_key" 2>/dev/null; then
+    unavailable_destination
+    return
+  fi
+  field Folder "$current_dir" cyan
+  field 'Sort order' "$1"
+  local -a snapshots ordered
+  local size image total=0 i start=$2 last field_width=17
+  snapshot_files
+  for image in "${snapshots[@]}"; do
+    if size=$(stat -c %s -- "$image") && [[ $size =~ ^[0-9]+$ ]]; then (( total += size )); fi
+  done
+  field Images "${#snapshots[@]}"
+  field 'Total image size' "$(human_bytes "$total")"
+  if (( ${#snapshots[@]} == 0 )); then
+    section 'NO GOLDEN IMAGES FOUND'
+    info 'This directory does not contain any Golden Images.'
+    return
+  fi
+  mapfile -d '' -t ordered < <(snapshot_order "$1")
+  if (( start >= ${#ordered[@]} )); then start=0; fi
+  last=$((start + $3))
+  if (( last > ${#ordered[@]} )); then last=${#ordered[@]}; fi
+  printf '\n  SNAPSHOT / MODIFIED / SIZE / SIDECARS\n'
+  for ((i=start; i<last; i++)); do snapshot_row "$((i+1))" "${ordered[i]}"; done
+  if (( ${#ordered[@]} > $3 )); then
+    printf 'Entries %d-%d of %d  [-] PREV [+] NEXT\n' "$((start+1))" "$last" "${#ordered[@]}"
+  fi
+)
+
+snapshot_library() {
+  local choice order=newest page=0 limit=$((ui_rows / 5))
+  (( limit < 3 )) && limit=3
+  while true; do
+    snapshot_library_view "$order" "$page" "$limit"
+    printf '\n[V] VERIFY  [I] DETAILS  [O] SORT\n[C] CREATE  [D] DIRECTORY  [R] REFRESH  [B] BACK\n'
+    prompt 'SELECT OPTION > ' choice || return
+    case $choice in
+      [vViI]) snapshot_action "${choice,,}" "$order" ;;
+      [cC]) create_backup; load_destination ;;
+      [dD]) change_directory; page=0 ;;
+      [rR]) load_destination; page=0 ;;
+      [oO])
+        section 'SORT SNAPSHOTS'
+        menu_item 1 'NEWEST FIRST'
+        menu_item 2 'OLDEST FIRST'
+        menu_item 3 FILENAME
+        menu_item 4 'LARGEST FIRST'
+        prompt 'SELECT OPTION > ' choice || return
+        case $choice in 1) order=newest ;; 2) order=oldest ;; 3) order=filename ;; 4) order=size ;; esac
+        page=0 ;;
+      '+')
+        if (
+          enter_destination "$current_dir" "$current_mount" "$current_key" 2>/dev/null || exit 1
+          local -a snapshots
+          snapshot_files
+          (( page + limit < ${#snapshots[@]} ))
+        ); then (( page += limit )); fi ;;
+      '-') if (( page >= limit )); then (( page -= limit )); fi ;;
+      [bBqQ]|'') return ;;
+      *) warn 'Choose a listed action.' ;;
+    esac
+  done
+}
+
+pick_snapshot() {
+  local i choice
+  if (( ${#snapshots[@]} == 0 )); then info 'NO GOLDEN IMAGES FOUND'; return 1; fi
+  for i in "${!snapshots[@]}"; do snapshot_row "$((i+1))" "${snapshots[i]}"; done
+  printf '[B] BACK\n'
+  prompt 'SELECT SNAPSHOT > ' choice || return 1
+  case $choice in ''|[bBqQ]) return 1 ;; esac
+  valid_index "$choice" "${#snapshots[@]}" || { error 'Invalid snapshot number.'; return 1; }
+  image=${snapshots[choice-1]}
+}
+
+manifest_fields() {
+  local file=$1 line candidate seen_size='' invalid=0
+  expected='' recorded_source='' recorded_host='' recorded_arch='' recorded_kernel='' recorded_date=''
+  [[ -f $file && ! -L $file && -r $file ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    case $line in
+      'Source device: '*) recorded_source=${line#Source device: } ;;
+      'Host: '*) recorded_host=${line#Host: } ;;
+      'Architecture: '*) recorded_arch=${line#Architecture: } ;;
+      'Kernel: '*) recorded_kernel=${line#Kernel: } ;;
+      'Started: '*) recorded_date=${line#Started: } ;;
+      'Source bytes: '*|'Verified uncompressed bytes: '*|'Original source size: '*|'SRC_SIZE_BYTES='*)
+        candidate=${line#*: }
+        candidate=${candidate#SRC_SIZE_BYTES=}
+        candidate=${candidate% bytes}
+        if [[ $candidate =~ ^[1-9][0-9]*$ && ( ! $seen_size || $seen_size == "$candidate" ) ]]; then
+          seen_size=$candidate
+        else invalid=1; fi ;;
+    esac
+  done < "$file"
+  if (( ! invalid )); then expected=$seen_size; fi
+  return 0
+}
+
+checksum_expected() {
+  local line='' file=$1
+  [[ -f $file && ! -L $file && -r $file ]] || return 1
+  { IFS= read -r line || [[ -n $line ]]; } < "$file" || return 2
+  # GNU checksum escape marker may precede the hash. Ignore the name entirely,
+  # including absolute names written by old PEPELATS releases.
+  line=${line#\\}
+  [[ $line =~ ^([[:xdigit:]]{64})[[:blank:]] ]] || return 2
+  printf '%s' "${BASH_REMATCH[1],,}"
+}
+
+snapshot_stream() {
+  if (( ui_draw )) && have pv; then
+    pv -p -t -e -r -b -s "$verify_size" -- "$image"
+  else
+    cat -- "$image"
+  fi
+}
+
+snapshot_verify() {
+  local before result='PASS' sha_result='NOT AVAILABLE' gzip_result=FAIL raw_result='NOT VERIFIED'
+  local manifest='NOT AVAILABLE' expected_sha='' actual='' raw='' check_status record result_date verify_size
+  local expected recorded_source recorded_host recorded_arch recorded_kernel recorded_date
+  field Image "$image" gold
+  before=$(snapshot_fingerprint "$image") || fail 'The selected image is unavailable.'
+  confirm 'Verify this snapshot? A full read may take time.' || return
+  exec {lock_fd}>>"$state_dir/backup.lock" || fail 'Could not open the backup lock.'
+  flock -s -n "$lock_fd" || fail 'A backup or deletion is already running for this account.'
+  [[ . -ef $current_dir ]] && check_mount "$current_dir" "$current_mount" "$current_key" &&
+    [[ $mount_session == "$selected_session" && $(snapshot_fingerprint "$image") == "$before" ]] ||
+    fail 'The snapshot or its filesystem changed.'
+  verify_size=$(stat -c %s -- "$image") || fail 'The selected image is unavailable.'
+  if manifest_fields "$image.manifest.txt"; then manifest=PRESENT; fi
+  expected_sha=$(checksum_expected "$image.sha256")
+  check_status=$?
+  if (( check_status == 0 )); then
+    processing 'SHA256 CHECK'
+    if actual=$(snapshot_stream | sha256sum) && [[ ${actual%% *} == "$expected_sha" ]]; then sha_result=PASS
+    else sha_result=FAIL; fi
+  elif (( check_status == 2 )); then sha_result=FAIL; fi
+  processing 'GZIP INTEGRITY / RAW BYTE COUNT'
+  if raw=$(snapshot_stream | gzip -dc | wc -c); then
+    gzip_result=PASS
+    raw=${raw//[[:space:]]/}
+    if [[ -n $expected ]]; then
+      if [[ $raw == "$expected" ]]; then raw_result=PASS; else raw_result=FAIL; fi
+    fi
+  elif [[ -n $expected ]]; then raw_result=FAIL; fi
+  [[ . -ef $current_dir ]] && check_mount "$current_dir" "$current_mount" "$current_key" &&
+    [[ $mount_session == "$selected_session" && $(snapshot_fingerprint "$image") == "$before" ]] ||
+    fail 'The snapshot or its filesystem changed during verification.'
+  if [[ $sha_result == FAIL || $gzip_result == FAIL || $raw_result == FAIL ]]; then result=FAIL
+  elif [[ $sha_result != PASS || $raw_result != PASS ]]; then result=INCOMPLETE; fi
+  section 'VERIFICATION RESULTS' gold
+  field 'SHA256 CHECK' "$sha_result"
+  field 'GZIP INTEGRITY' "$gzip_result"
+  field 'RAW SIZE CHECK' "$raw_result"
+  field MANIFEST "$manifest"
+  if [[ -n $expected ]]; then field 'Expected bytes' "$expected"; fi
+  if [[ -n $raw ]]; then field 'Read bytes' "$raw"; fi
+  case $result in
+    PASS) field 'IMAGE INTEGRITY' PASS green ;;
+    FAIL) field 'IMAGE INTEGRITY' FAIL red ;;
+    *) field 'IMAGE INTEGRITY' INCOMPLETE yellow ;;
+  esac
+  record=$(verification_path "$image") || record=
+  printf -v result_date '%(%Y-%m-%d %H:%M)T' -1
+  if [[ -z $record ]] || ! write_record "$record" "$before" "$result" "$result_date"; then
+    warn 'Could not save the verification result.'
+  fi
+  exec {lock_fd}>&-
+  screen_back
+}
+
+read_snapshot_text() {
+  local path=$1 line
+  if [[ -f $path && ! -L $path && -r $path ]]; then
+    while IFS= read -r line || [[ -n $line ]]; do printf '%s\n' "$(show_path "$line")"; done < "$path"
+  else info 'File unavailable.'; fi
+}
+
+snapshot_details() {
+  local size modified ratio='' expected recorded_source recorded_host recorded_arch recorded_kernel recorded_date
+  local checksum choice log="${image%.img.gz}.log"
+  while true; do
+    section 'SNAPSHOT DETAILS' gold
+    ratio=
+    manifest_fields "$image.manifest.txt" || :
+    size=$(stat -c %s -- "$image") || size=
+    modified=$(stat -c %y -- "$image") || modified=
+    checksum=$(checksum_expected "$image.sha256") || checksum=
+    if [[ $size =~ ^[0-9]+$ && -n $expected ]]; then
+      ratio=$(awk -v a="$size" -v b="$expected" 'BEGIN { printf "%.1f%% of raw size", 100*a/b }')
+    fi
+    field Image "$image" gold
+    field Path "${current_dir%/}/$image" cyan
+    field Source "$recorded_source"
+    field 'Original size' "$(human_bytes "$expected")"
+    field 'Compressed size' "$(human_bytes "$size")"
+    field Compression "$ratio"
+    field Host "$recorded_host"
+    field Architecture "$recorded_arch"
+    field Kernel "$recorded_kernel"
+    field 'Backup started' "$recorded_date"
+    field Modified "${modified:0:16}"
+    field SHA256 "$checksum"
+    field Manifest "$(if [[ -f $image.manifest.txt && ! -L $image.manifest.txt ]]; then printf PRESENT; fi)"
+    field Log "$(if [[ -f $log && ! -L $log ]]; then printf PRESENT; fi)"
+    printf '\n[M] VIEW MANIFEST  [L] VIEW LOG  [B] BACK\n'
+    prompt 'SELECT OPTION > ' choice || return
+    case $choice in
+      [mM]) section MANIFEST; read_snapshot_text "$image.manifest.txt"; screen_back ;;
+      [lL]) section LOG; read_snapshot_text "$log"; screen_back ;;
+      [bBqQ]|'') return ;;
+      *) warn 'Choose M, L or B.' ;;
+    esac
+  done
+}
+
+snapshot_action() (
+  local action=$1 order=$2 image lock_fd selected_session
+  local -a snapshots
+  if [[ $action == v ]]; then section 'VERIFY SNAPSHOT' gold; else section 'SELECT DETAILS' gold; fi
+  enter_destination "$current_dir" "$current_mount" "$current_key" 2>/dev/null ||
+    fail 'The snapshot directory is unavailable.'
+  selected_session=$mount_session
+  snapshot_files
+  mapfile -d '' -t snapshots < <(snapshot_order "$order")
+  pick_snapshot || return
+  if [[ $action == v ]]; then snapshot_verify; else snapshot_details; fi
+)
+
+# Distinguish an absent sidecar from a changed or unsupported file type.
+delete_entry_stamp() {
+  if [[ ! -e $1 && ! -L $1 ]]; then printf '%s' MISSING
+  else snapshot_stamp "$1"; fi
+}
+
+manage_snapshots() (
+  section 'DELETE SNAPSHOT' orange
+  enter_destination "$current_dir" "$current_mount" "$current_key" 2>/dev/null ||
+    fail 'The snapshot directory is unavailable.'
+  local image lock_fd selected_session=$mount_session file size modified stamp confirmation index record
+  local -a snapshots files stamps=()
+  snapshot_files
+  mapfile -d '' -t snapshots < <(snapshot_order newest)
+  field 'Sort order' newest
+  pick_snapshot || return
+  files=("$image" "$image.sha256" "$image.manifest.txt" "${image%.img.gz}.log")
+  section 'WARNING - SNAPSHOT DELETION' red
+  size=$(stat -c %s -- "$image") || fail 'The selected snapshot disappeared.'
+  modified=$(stat -c %y -- "$image") || fail 'The selected snapshot disappeared.'
+  field Image "$image" gold
+  field Size "$(human_bytes "$size")"
+  field Modified "${modified:0:16}"
+  field 'Full path' "${current_dir%/}/$image"
+  printf '\nAssociated files\n'
+  for index in "${!files[@]}"; do
+    file=${files[index]}
+    stamp=$(delete_entry_stamp "$file") || fail "Unsupported file type or unavailable entry: $(show_path "$file")"
+    stamps+=("$stamp")
+    if [[ $stamp == MISSING ]]; then field "[$((index+1))] MISSING" "$file"
+    else field "[$((index+1))] PRESENT" "$file"; fi
+  done
+  [[ ${stamps[0]} != MISSING ]] || fail 'The selected snapshot disappeared.'
+  warn 'This operation cannot be undone. Type the exact image filename to confirm.'
+  prompt 'CONFIRM IMAGE NAME > ' confirmation literal || return 0
+  [[ $confirmation == "$image" ]] || { info 'Deletion cancelled.'; return 0; }
+  exec {lock_fd}>>"$state_dir/backup.lock" || fail 'Could not open the backup lock.'
+  flock -n "$lock_fd" || fail 'A backup, deletion or verification is already running for this account.'
+  [[ . -ef $current_dir ]] && check_mount "$current_dir" "$current_mount" "$current_key" &&
+    [[ $mount_session == "$selected_session" ]] ||
+    fail 'The saved backup folder changed or was unmounted.'
+  [[ -w . && -x . && $(filesystem_access) == 'READ / WRITE' ]] || fail 'The snapshot directory does not allow deletion.'
+  for index in "${!files[@]}"; do
+    stamp=$(delete_entry_stamp "${files[index]}") || fail 'A selected file has changed type or is unavailable.'
+    [[ $stamp == "${stamps[index]}" ]] || fail 'A selected file changed or disappeared.'
+  done
+  # Delete the archive last. If a sidecar removal fails, keep the archive.
+  # This is deliberately not advertised as an atomic multi-file operation.
+  for index in 1 2 3 0; do
+    file=${files[index]}
+    stamp=$(delete_entry_stamp "$file") || fail 'Deletion stopped; some sidecars may already have been removed. Inspect the remaining files.'
+    [[ $stamp == "${stamps[index]}" ]] || fail 'Deletion stopped; an entry changed. Inspect the remaining files.'
+    [[ $stamp != MISSING ]] || continue
+    rm -- "$file" </dev/null || fail 'Deletion stopped; some sidecars may already have been removed. Inspect the remaining files.'
+  done
+  if record=$(verification_path "$image"); then
+    rm -f -- "$record" || warn 'Could not remove the cached verification record.'
+  fi
+  ok 'Snapshot deleted.'
+)
+
+# Estimate from RAW bytes. A 1% margin plus 16 MiB covers normal GZIP
+# expansion and sidecars. Write limits and available space can still change.
+capacity_status() {
+  local free=$1 raw=$2
+  if [[ ! $free =~ ^-?[0-9]+$ ]]; then printf UNKNOWN
+  elif (( free <= 0 )); then printf 'NO SPACE'
+  elif [[ ! $raw =~ ^[1-9][0-9]*$ ]]; then printf UNKNOWN
+  elif (( free >= raw && free - raw >= raw / 100 + (raw % 100 != 0) + 16 * 1024 * 1024 )); then
+    printf 'CAPACITY OK'
+  else printf 'LOW SPACE'; fi
+}
+
+pick_medium() {
+  local rows target source number fsroot options key choice i
+  local free raw_size='' free_status color low_space=0
+  local -a targets=() types=() keys=() backing=() available=() devices=() labels=() access=() capacities=()
+  local -A seen=()
+  if [[ -n $source_device ]] && check_source; then
+    raw_size=$(lsblk -bdnro SIZE -- "$source_device" 2>/dev/null) || raw_size=
+  fi
+  rows=$(findmnt -knrv -o TARGET,SOURCE,MAJ:MIN,FSROOT,VFS-OPTIONS) ||
+    { error 'Could not read the mounted media list.'; return 1; }
+  while read -r target source number fsroot options; do
+    [[ $source == /dev/* || $number =~ ^[1-9][0-9]*:[0-9]+$ ]] || continue
+    printf -v target '%b' "$target"
+    [[ -d $target && -x $target && $target != / ]] || continue
+    read_mount "$target" && [[ $mount_path == "$target" ]] || continue
+    if [[ -n $source_number ]]; then separate_medium || continue
+    else (load_backing_disks) || continue; fi
+    # Identical views of the same filesystem need one entry. A bind mount of
+    # a different subtree can still be browsed and is a distinct view.
+    key="$mount_number:$fsroot"
+    [[ ! ${seen[$key]+yes} ]] || continue
+    seen[$key]=1
+    targets+=("$target") types+=("$mount_type") keys+=("$mount_key")
+    devices+=("$mount_source")
+    labels+=("$(volume_label "$mount_source")")
+    access+=("$(filesystem_access) | $(directory_access "$target")")
+    backing+=("$(physical_devices)")
+    free=$(df -B1 --output=avail -- "$target" | awk 'NR == 2 {print $1}') || free=
+    free_status=$(capacity_status "$free" "$raw_size")
+    capacities+=("$free_status")
+    if [[ $free_status == 'LOW SPACE' ]]; then low_space=1; fi
+    if [[ $free_status == 'NO SPACE' ]]; then free=0; fi
+    available+=("$(human_bytes "$free")")
+  done <<< "$rows"
+  if (( ${#targets[@]} == 0 )); then
+    warn 'No accessible mounted storage on a separate disk. Mount a backup drive and try again.'
+    return 1
+  fi
+  while true; do
+    section 'MOUNTED MEDIA'
+    field 'Source RAW size' "$(human_bytes "$raw_size")"
+    for i in "${!targets[@]}"; do
+      menu_item "$((i+1))" "DISK  $(show_path "${targets[i]}")"
+      printf '    %s | %s | %s\n' "$(show_path "${devices[i]}")" \
+        "$(show_path "${labels[i]:-N/A}")" "${types[i]}"
+      case ${capacities[i]} in
+        'CAPACITY OK') color=green ;;
+        'LOW SPACE') color=yellow ;;
+        'NO SPACE') color=red ;;
+        *) color=grey ;;
+      esac
+      printf '    %s available | ' "${available[i]}"
+      paint "$color" "${capacities[i]}"
+      printf '\n'
+      printf '    %s\n' "${access[i]}"
+      field 'Physical disk' "${backing[i]}"
+    done
+    if (( low_space )); then warn 'LOW SPACE. The final GZIP size is unknown.'; fi
+    printf '[B] BACK   [Q] CANCEL\n'
+    prompt 'SELECT DEVICE > ' choice || return 1
+    case $choice in ''|[bBqQ]) return 1 ;; esac
+    if valid_index "$choice" "${#targets[@]}"; then
+      selected_mount=${targets[choice-1]}
+      selected_key=${keys[choice-1]}
+      if check_mount "$selected_mount" "$selected_mount" "$selected_key" &&
+          { if [[ -n $source_number ]]; then separate_medium; else (load_backing_disks); fi; }; then
+        return 0
+      fi
+      warn 'That mount changed. Open the mounted media list again.'
+      return 1
+    fi
+    warn 'Invalid medium number.'
+  done
+}
+
+volume_label() {
+  local label
+  label=$(lsblk -dnro LABEL -- "$1" 2>/dev/null) || return
+  printf '%b' "$label"
+}
+
+browsed_folder_create() (
+  local parent=$1 name before
+  enter_destination "$parent" "$selected_mount" "$selected_key" 2>/dev/null ||
+    fail 'The mounted folder changed.'
+  before=$mount_session
+  [[ $(filesystem_access) == 'READ / WRITE' && -w . && -x . ]] ||
+    fail 'This directory does not allow creating folders. Choose a writable parent.'
+  section 'NEW FOLDER'
+  prompt 'ENTER FOLDER NAME > ' name literal || return
+  [[ -n $name && $name != . && $name != .. && $name != */* && $name != *[[:cntrl:]]* ]] ||
+    fail 'Enter a single directory name. Slashes and control characters are unavailable.'
+  [[ ! -e ./$name && ! -L ./$name ]] || fail 'An entry with that name already exists.'
+  field 'New path' "${parent%/}/$name" cyan
+  confirm 'Create this directory?' || return
+  [[ . -ef $parent ]] && check_mount "$parent" "$selected_mount" "$selected_key" &&
+    [[ $mount_session == "$before" && $(filesystem_access) == 'READ / WRITE' && -w . && -x . ]] ||
+    fail 'The parent directory or access changed.'
+  (umask 077; mkdir -m 700 -- "$name") || fail 'Could not create the directory.'
+  [[ $(stat -c %a -- "$name") == 700 ]] || warn 'This filesystem did not apply private mode 0700. Check its mount permissions.'
+  ok 'Directory created.'
+)
+
+browse_destination() {
+  local mode=${1:-backup} folder next choice i free access page=0 per_page last
+  local -a children
+  terminal_width
+  per_page=$((ui_rows - 13))
+  (( per_page < 4 )) && per_page=4
+  pick_medium || return 1
+  folder=$selected_mount
+  while check_mount "$folder" "$selected_mount" "$selected_key"; do
+    mapfile -d '' -t children < <(find "$folder" -mindepth 1 -maxdepth 1 -type d -print0 | sort -z)
+    if (( page >= ${#children[@]} )); then page=0; fi
+    last=$((page + per_page))
+    if (( last > ${#children[@]} )); then last=${#children[@]}; fi
+    section 'FILE BROWSER'
+    field 'Current folder' "$folder" cyan
+    field Device "$mount_source" cyan
+    field Filesystem "$mount_type / $(filesystem_access)"
+    free=$(df -B1 --output=avail -- "$folder" | awk 'NR == 2 {print $1}') || free=
+    field Available "$(human_bytes "$free")"
+    access=$(directory_access "$folder")
+    field 'Directory access' "$access"
+    for ((i=page; i<last; i++)); do
+      next=${children[i]}
+      if [[ -r $next && -x $next ]]; then menu_item "$((i+1))" "[DIR]  $(show_path "${next##*/}")/"
+      else menu_item "$((i+1))" "[LOCK] $(show_path "${next##*/}")/"; fi
+    done
+    if (( ${#children[@]} == 0 )); then info 'No subdirectories to display.'; fi
+    if (( ${#children[@]} > per_page )); then
+      printf 'Entries %d-%d of %d  [-] PREV [+] NEXT\n' "$((page+1))" "$last" "${#children[@]}"
+    fi
+    printf '\n[S] SELECT  [P] PARENT  [N] NEW FOLDER\n[R] REFRESH [M] MEDIA   [Q] CANCEL\n'
+    prompt 'SELECT FOLDER > ' choice || return 1
+    case $choice in
+      [sS])
+        if [[ $mode == backup && ( $access != WRITABLE || $(filesystem_access) != 'READ / WRITE' ) ]]; then
+          warn 'Select a writable directory or create one in a writable parent.'
+        elif confirm "Select $(show_path "$folder")?"; then
+          selected_dir=$folder
+          return 0
+        fi ;;
+      [pP])
+        if [[ $folder != "$selected_mount" ]]; then folder=${folder%/*}; folder=${folder:-/}; page=0; fi ;;
+      [nN]) browsed_folder_create "$folder" ;;
+      [rR]) ;;
+      [mM]) pick_medium || return 1; folder=$selected_mount; page=0 ;;
+      '+') if (( last < ${#children[@]} )); then page=$last; fi ;;
+      '-') if (( page >= per_page )); then (( page -= per_page )); fi ;;
+      [bBqQ]|'') return 1 ;;
+      *)
+        if valid_index "$choice" "${#children[@]}"; then
+          next=${children[choice-1]}
+          if [[ -r $next && -x $next && ! -L $next ]] && check_mount "$next" "$selected_mount" "$selected_key"; then
+            folder=$next page=0
+          else
+            warn 'Folder unavailable on this medium. Select a nested mount from the mounted media list.'
+          fi
+        else
+          warn 'Invalid folder number.'
+        fi ;;
+    esac
+  done
+  warn 'The selected mount changed.'
+  return 1
+}
+
+manual_destination() {
+  local path
+  section 'MANUAL DESTINATION'
+  prompt 'ENTER PATH > ' path literal || return 1
+  [[ -n $path && $path != $'\e' ]] || return 1
+  case $path in
+    '~'|'~/'*)
+      [[ ${HOME:-} == /* ]] || { error 'HOME is unavailable. Enter an absolute path.'; return 1; }
+      path="${HOME%/}${path:1}"
+      path=${path:-/} ;;
+    /*) ;;
+    *) path="${invocation_dir%/}/$path" ;;
+  esac
+  if ! IFS= read -r -d '' selected_dir < <(physical_directory "$path" 2>/dev/null); then
+    error "Directory does not exist or cannot be entered: $(show_path "$path")"
+    return 1
+  fi
+  set_selected_mount
+}
+
+set_selected_mount() {
+  read_mount "$selected_dir" || { error 'The folder is not on a supported mounted block device.'; return 1; }
+  selected_mount=$mount_path selected_key=$mount_key
+}
+
+change_directory() {
+  local selected_dir selected_mount selected_key choice
+  local source_device=$auto_source source_number=$auto_number source_wwn=$auto_wwn
+  local -a last=()
+  section 'CHANGE DIRECTORY'
+  menu_item 1 'BROWSE MOUNTED MEDIA'
+  menu_item 2 'ENTER A PATH MANUALLY'
+  menu_item 3 'USE INVOCATION DIRECTORY'
+  if [[ -f $state_dir/destination && ! -L $state_dir/destination ]] &&
+      mapfile -d '' -t last < "$state_dir/destination" && (( ${#last[@]} == 3 )); then
+    menu_item 4 'USE LAST SUCCESSFUL BACKUP DIRECTORY'
+  fi
+  printf '[B] BACK\n'
+  prompt 'SELECT DESTINATION > ' choice || return
+  case $choice in
+    1) browse_destination inspect || return ;;
+    2) manual_destination || return ;;
+    3) selected_dir=$invocation_dir selected_mount=$invocation_mount selected_key=$invocation_key ;;
+    4)
+      (( ${#last[@]} == 3 )) || return
+      selected_dir=${last[0]} selected_mount=${last[1]} selected_key=${last[2]} ;;
+    *) return ;;
+  esac
+  if ! (enter_destination "$selected_dir" "$selected_mount" "$selected_key" && [[ -r . && -x . ]]) 2>/dev/null; then
+    warn 'The selected folder cannot be accessed.'
+    return
+  fi
+  session_dir=$selected_dir session_mount=$selected_mount session_key=$selected_key
+  ok "Current session folder: $(show_path "$session_dir")"
+  if confirm 'Save this folder as the preferred directory for future sessions?'; then
+    if (enter_destination "$selected_dir" "$selected_mount" "$selected_key") 2>/dev/null &&
+        write_record "$state_dir/preferred" "$session_dir" "$session_mount" "$session_key"; then
+      ok 'Preferred directory saved.'
+    else warn 'Could not save the preferred directory.'; fi
+  fi
+  load_destination
+}
+
+storage_screen() {
+  local choice
+  while true; do
+    show_status
+    printf '\n[R] REFRESH   [D] CHANGE DIRECTORY   [B] BACK\n'
+    prompt 'SELECT OPTION > ' choice || return
+    case $choice in
+      [rR]) load_destination ;;
+      [dD]) change_directory ;;
+      [bBqQ]|'') return ;;
+      *) warn 'Choose R, D or B.' ;;
+    esac
+  done
+}
+
+whole_disk() {
+  [[ -b $1 && ! ${1##*/} =~ ^mmcblk[0-9]+(boot[0-9]+|rpmb)$ ]]
+}
+
+# Report the whole disks under the current mount. The inverse lsblk tree
+# includes partitions and the dependencies of mapped or RAID devices.
+load_backing_disks() {
+  local listing name number type wwn device entry found btrfs_path missing
+  local -a devices=("$mount_source")
+  local -A seen=()
+  disks=() disk_numbers=() disk_wwns=()
+  if [[ $mount_type == btrfs ]]; then
+    [[ $mount_key == UUID=* ]] || return 1
+    btrfs_path="/sys/fs/btrfs/${mount_key#UUID=}"
+    for entry in "$btrfs_path"/devinfo/*/missing; do
+      read -r missing < "$entry" && [[ $missing == 0 ]] || return 1
+    done
+    devices=()
+    for entry in "$btrfs_path"/devices/*/dev; do
+      read -r number < "$entry" && [[ $number =~ ^[0-9]+:[0-9]+$ ]] || return 1
+      device="/dev/block/$number"
+      if [[ ! -b $device ]]; then
+        device=${entry%/dev}
+        device="/dev/${device##*/}"
+      fi
+      devices+=("$device")
+    done
+    (( ${#devices[@]} > 0 )) || return 1
+  elif [[ $mount_type == zfs || $mount_type == bcachefs || $mount_type == f2fs ]]; then
+    return 1
+  elif [[ ,$mount_options, == *,logdev=* || ,$mount_options, == *,rtdev=* ||
+          ,$mount_options, == *,journal_dev=* || ,$mount_options, == *,journal_path=* ]]; then
+    # These mounts can write to devices outside the data device's lsblk tree.
+    return 1
+  fi
+  for device in "${devices[@]}"; do
+    listing=$(lsblk -snrpo NAME,MAJ:MIN,TYPE,WWN -- "$device") || return 1
+    found=0
+    while read -r name number type wwn; do
+      [[ $type != loop ]] || return 1
+      [[ $type == disk && $number =~ ^[0-9]+:[0-9]+$ ]] || continue
+      printf -v name '%b' "$name"
+      whole_disk "$name" || return 1
+      found=1
+      [[ ! ${seen[$number]+yes} ]] || continue
+      seen[$number]=1
+      disks+=("$name") disk_numbers+=("$number") disk_wwns+=("$wwn")
+    done <<< "$listing"
+    (( found )) || return 1
+  done
+}
+
+disks_overlap() {
+  local index disk_name source_name=${source_device##*/}
+  for index in "${!disks[@]}"; do
+    [[ ${disk_numbers[index]} != "$source_number" ]] || return 0
+    [[ -z $source_wwn || ${disk_wwns[index]} != "$source_wwn" ]] || return 0
+    disk_name=${disks[index]##*/}
+    if [[ $source_name =~ ^nvme[0-9]+n[0-9]+$ && $disk_name =~ ^nvme[0-9]+n[0-9]+$ &&
+        ${source_name%n*} == "${disk_name%n*}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+separate_medium() {
+  local -a disks disk_numbers disk_wwns
+  [[ $mount_path != / ]] && load_backing_disks && ! disks_overlap
+}
+
+root_disks() {
+  read_mount / && [[ $mount_path == / ]] && load_backing_disks
+}
+
+choose_source() {
+  local -a disks=() disk_numbers=() disk_wwns=()
+  local listing name number type wwn choice i size model
+  if root_disks; then
+    if (( ${#disks[@]} == 1 )); then
+      source_device=${disks[0]} source_number=${disk_numbers[0]} source_wwn=${disk_wwns[0]}
+      return 0
+    fi
+    warn 'The root filesystem spans several disks. An image contains only the disk you select.'
+  else
+    warn 'The disk behind the root filesystem could not be identified. Select the source explicitly.'
+    disks=() disk_numbers=() disk_wwns=()
+    listing=$(lsblk -dnrpo NAME,MAJ:MIN,TYPE,WWN) || { error 'Could not enumerate source disks.'; return 1; }
+    while read -r name number type wwn; do
+      [[ $type == disk && $number =~ ^[0-9]+:[0-9]+$ ]] || continue
+      printf -v name '%b' "$name"
+      whole_disk "$name" || continue
+      disks+=("$name") disk_numbers+=("$number") disk_wwns+=("$wwn")
+    done <<< "$listing"
+  fi
+  if (( ${#disks[@]} == 0 )); then error 'No whole block disks are available.'; return 1; fi
+  section 'SELECT A WHOLE SOURCE DISK TO READ'
+  for i in "${!disks[@]}"; do
+    size=$(lsblk -dnro SIZE,MODEL -- "${disks[i]}") || size=
+    printf -v model '%b' "$size"
+    printf '%d) %s  %s\n' "$((i+1))" "$(show_path "${disks[i]}")" "$(show_path "$model")"
+  done
+  prompt 'Source number (Enter cancels): ' choice || return 1
+  [[ -n $choice ]] || return 1
+  valid_index "$choice" "${#disks[@]}" || { error 'Invalid source disk number.'; return 1; }
+  source_device=${disks[choice-1]} source_number=${disk_numbers[choice-1]} source_wwn=${disk_wwns[choice-1]}
+}
+
+# Capture size, serial and the kernel disk sequence (when exposed) at selection.
+source_identity() {
+  local record diskseq='' path="/sys/dev/block/$source_number/diskseq"
+  record=$(lsblk -bdnro SIZE,SERIAL -- "$source_device") || return 1
+  [[ $record != *$'\n'* && $record =~ ^[1-9][0-9]*([[:blank:]].*)?$ ]] || return 1
+  if [[ -r $path ]]; then
+    read -r diskseq < "$path" || return 1
+    [[ $diskseq =~ ^[0-9]+$ ]] || return 1
+  fi
+  printf '%s\nDISKSEQ=%s' "$record" "$diskseq"
+}
+
+check_source() {
+  local record number type wwn signature
+  whole_disk "$source_device" || return 1
+  record=$(lsblk -dnro MAJ:MIN,TYPE,WWN -- "$source_device") || return 1
+  read -r number type wwn <<< "$record"
+  [[ $type == disk && $number == "$source_number" && $wwn == "$source_wwn" ]] || return 1
+  if [[ -n ${source_signature:-} ]]; then
+    signature=$(source_identity) && [[ $signature == "$source_signature" ]] || return 1
+  fi
+  return 0
+}
+
+cleanup_backup() {
+  local file
+  if [[ -n $stage ]]; then
+    if (( publishing && ! committed )); then
+      for file in "$image" "$image.sha256" "$image.manifest.txt" "$log"; do
+        if [[ ! -e $stage/$file ]]; then
+          rm -f -- "$file" || warn "Could not remove incomplete file $file."
+        fi
+      done
+    fi
+    rm -rf -- "$stage" || warn "Could not remove temporary folder $stage."
+  fi
+  if (( active )); then rm -f -- "$state_dir/active"; fi
+}
+
+transfer_samples() {
+  local kind=$1 total=$2 begun=$3 line bytes elapsed rate speed eta pct nlines=0
+  local erase=$'\e[K' copied expected
+  expected=$(human_bytes "$total")
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $kind == pv && $line =~ ^(0|[1-9][0-9]*)$ ]]; then
+      bytes=$line
+    elif [[ $kind == dd && $line =~ ^[[:space:]]*([1-9][0-9]*)[[:space:]]+bytes[[:space:]] ]]; then
+      bytes=${BASH_REMATCH[1]}
+    else
+      if [[ -n $line ]]; then printf '%s\n' "$line" >&2; nlines=0; fi
+      continue
+    fi
+    elapsed=$((SECONDS - begun))
+    # This private staging sample has no effect on the archive or log.
+    { printf '%s %s %s\n' "$bytes" "$elapsed" "$total" > "$stage/.transfer"; } 2>/dev/null || :
+    if (( ! ui_draw )); then
+      if (( ui_tty )); then
+        printf 'Read %s / %s  |  Elapsed %s\n' "$(human_bytes "$bytes")" "$expected" "$(duration "$elapsed")" >&2
+      fi
+      continue
+    fi
+    pct=$((bytes * 100 / total))
+    speed=N/A eta=N/A
+    if (( elapsed > 0 && bytes > 0 )); then
+      rate=$((bytes / elapsed))
+      if (( rate > 0 )); then
+        speed="$(human_bytes "$rate")/s"
+        eta=$(duration "$(((total - bytes) / rate))")
+      fi
+    fi
+    copied=$(human_bytes "$bytes")
+    if (( nlines )); then printf '\r\e[%dA' "$nlines" >&2; fi
+    {
+      printf '  '; progress_bar "$((pct * 10))" gold
+      if (( ui_cols >= 70 )); then
+        printf '  Read %s / %s%s\n' "$copied" "$expected" "$erase"
+        printf '  Avg %s  |  Elapsed %s  |  ETA %s%s\n' "$speed" "$(duration "$elapsed")" "$eta" "$erase"
+        nlines=2
+      else
+        printf '%s\n' "$erase"
+        printf '  Read %s / %s%s\n' "$copied" "$expected" "$erase"
+        printf '  Avg %s%s\n' "$speed" "$erase"
+        printf '  Elapsed %s%s\n  ETA %s%s\n' "$(duration "$elapsed")" "$erase" "$eta" "$erase"
+        nlines=5
+      fi
+    } >&2
+  done
+}
+
+transfer_display() {
+  if [[ $1 == dd ]]; then tr '\r' '\n' | transfer_samples "$@"
+  else transfer_samples "$@"; fi
+}
+
+backup_success() {
+  local ratio label='GOLDEN IMAGE COMPLETED' edge='|' a='+' b='+' c='+' d='+'
+  ratio=$(awk -v compressed="$image_size" -v raw="$source_size" 'BEGIN { printf "%.1f%% of raw size", 100 * compressed / raw }')
+  if [[ $ui_line == '─' ]]; then edge='│' a='╔' b='╗' c='╚' d='╝'; fi
+  printf '\n'
+  if (( ui_cols >= 29 && ! ui_compact )); then
+    local line
+    line=$(repeat_glyph "$([[ $edge == '│' ]] && printf '═' || printf '-')" 26)
+    paint orange "$a$line$b"; printf '\n'
+    paint orange "$edge"; paint gold "  $label  "; paint orange "$edge"; printf '\n'
+    paint orange "$edge"; paint green '         SUCCESS          '; paint orange "$edge"; printf '\n'
+    paint orange "$c$line$d"; printf '\n\n'
+  else
+    paint gold "$label"; printf '\n'; ok 'SUCCESS'
+  fi
+  field Image "$image" gold
+  field Destination "$selected_dir" cyan
+  field 'Source size' "$(human_bytes "$source_size") ($source_size bytes)"
+  field 'Compressed size' "$(human_bytes "$image_size") ($image_size bytes)"
+  field Compression "$ratio"
+  field Duration "$(duration "$((SECONDS - job_started))")"
+  if (( ui_cols < 74 )); then
+    field SHA256 "${checksum:0:32}" gold
+    field '      ' "${checksum:32}" gold
+  else
+    field SHA256 "$checksum" gold
+  fi
+  ok 'GZIP integrity check passed'
+  ok "Exact raw size verified ($raw_size bytes)"
+  ok 'Manifest and operation log published'
+  if (( destination_saved )); then ok 'Backup destination remembered'
+  else warn 'Backup destination could not be remembered'; fi
+}
+
+create_backup() (
+  local selected_dir=$current_dir selected_mount=$current_mount selected_key=$current_key
+  local choice source_device source_number source_wwn source_size free image_size raw_size checksum selected_session
+  local source_signature= source_size_expected
+  local use_invocation=0 image_host image_arch
+  local started stamp base partitions lock_fd stage='' image='' log=''
+  local active=0 publishing=0 committed=0 destination_saved=0
+  local job_started transfer_started metric_fd metric_pid='' report_input report_output driver=dd failed=0
+  local -a pv_options=(-p -t -e -r -b)
+
+  choose_source || return 0
+  check_source || fail 'The selected source disk changed or is unavailable.'
+  source_signature=$(source_identity) || fail 'Could not capture the source disk identity.'
+  source_size_expected=${source_signature%%$'\n'*}
+  source_size_expected=${source_size_expected%%[[:blank:]]*}
+  section 'CREATE GOLDEN IMAGE / DESTINATION'
+  field 'Backup folder' "$current_dir" cyan
+  field Selection "$current_state"
+  printf '\n'
+  menu_item 1 'USE CURRENT BACKUP FOLDER'
+  menu_item 2 'BROWSE MOUNTED MEDIA AND FOLDERS'
+  menu_item 3 'ENTER A PATH MANUALLY'
+  if [[ $invocation_dir != "$current_dir" && -w $invocation_dir ]] &&
+      ( check_mount "$invocation_dir" "$invocation_mount" "$invocation_key" && separate_medium ); then
+    use_invocation=1
+    menu_item 4 'USE INVOCATION DIRECTORY'
+    field '    Path' "$invocation_dir" cyan
+  fi
+  menu_item 0 'RETURN TO MAIN MENU'
+  prompt 'SELECT DESTINATION > ' choice || return 0
+  case $choice in
+    1) ;;
+    2) browse_destination || return 0 ;;
+    3) manual_destination || return 0 ;;
+    4)
+      (( use_invocation )) || fail 'The invocation directory is unavailable as a backup destination.'
+      selected_dir=$invocation_dir selected_mount=$invocation_mount selected_key=$invocation_key ;;
+    0|[bBqQ]|'') return 0 ;;
+    *) error 'Invalid destination choice.'; return 1 ;;
+  esac
+
+  enter_destination "$selected_dir" "$selected_mount" "$selected_key" 2>/dev/null ||
+    fail "Backup folder unavailable: $(show_path "$selected_dir")"
+  selected_session=$mount_session
+  separate_medium || fail 'Choose a mounted medium on a verified separate physical disk.'
+  [[ $(filesystem_access) != 'READ ONLY' ]] || fail 'The filesystem is mounted read-only. Select another device.'
+  [[ -w . && -x . ]] || fail 'WRITE DENIED. Select or create a writable directory.'
+  check_source || fail "The selected source disk changed or is unavailable: $(show_path "$source_device")"
+  source_size=$(as_root blockdev --getsize64 "$source_device") || fail 'Could not read the source disk size.'
+  [[ $source_size =~ ^[1-9][0-9]*$ && $source_size == "$source_size_expected" ]] || fail 'The source disk size changed or is invalid.'
+  free=$(df -B1 --output=avail -- . | awk 'NR == 2 {print $1}') || fail 'Could not check available space.'
+  [[ $free =~ ^[1-9][0-9]*$ ]] || fail 'No available space on the destination.'
+
+  section 'GOLDEN IMAGE ENGINE' gold
+  field Source "$source_device ($(human_bytes "$source_size"))"
+  field Destination "$selected_dir" cyan
+  field 'Free space' "$(human_bytes "$free")"
+  field Format 'RAW + GZIP' gold
+  ok 'SOURCE DETECTED'
+  ok 'DESTINATION VALIDATED'
+  ok 'SAFETY CHECK'
+  if [[ $(capacity_status "$free" "$source_size") == 'LOW SPACE' ]]; then
+    warn 'LOW SPACE. The final GZIP size is unknown and the image may not fit.'
+  fi
+  if [[ $mount_type == vfat || $mount_type == msdos ]]; then warn 'FAT limits each image file to less than 4 GiB.'; fi
+  warn 'Golden Images may contain sensitive system data.'
+  printf '     GZIP compression does not provide encryption.\n     Store the image on trusted storage.\n' >&2
+  warn 'Live imaging may capture inconsistent filesystems or databases.'
+  printf '     Only the selected disk is included. Other disks and boot areas\n     outside the selected device are excluded.\n' >&2
+  confirm 'Start a new Golden Image now?' 'CONFIRM BACKUP' || return 0
+
+  job_started=$SECONDS
+  exec {lock_fd}>>"$state_dir/backup.lock" || fail 'Could not open the backup lock.'
+  flock -n "$lock_fd" || fail 'A backup, deletion or verification is already running for this account.'
+  [[ . -ef $selected_dir ]] && check_mount "$selected_dir" "$selected_mount" "$selected_key" &&
+    [[ $mount_session == "$selected_session" ]] ||
+    fail 'The backup destination changed.'
+  [[ $(filesystem_access) != 'READ ONLY' && -w . && -x . ]] ||
+    fail 'The destination no longer allows writes.'
+  check_source && separate_medium || fail 'Could not reverify the source and destination disks.'
+  if have sfdisk; then
+    partitions=$(as_root sfdisk --dump "$source_device" 2>/dev/null) || partitions='Partition table unavailable.'
+  else
+    partitions='Partition table unavailable.'
+  fi
+
+  umask 077
+  trap cleanup_backup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  started=$(date -Is)
+  stamp=$(date +%F_%H%M%S)
+  stage=$(mktemp -d -- ".goldenman-$stamp.XXXXXXXX") || fail 'Could not create a staging folder.'
+  image_host=${system_host//[^A-Za-z0-9._-]/_}
+  image_arch=${system_arch//[^A-Za-z0-9._-]/_}
+  base="GOLDENMAN_${image_host:0:63}_${image_arch:0:32}_${stamp}_${stage##*.}"
+  image="$base.img.gz"
+  log="$base.log"
+
+  active=1
+  write_record "$state_dir/active" "$selected_dir" "$selected_mount" "$selected_key" "$stage" "$base" "$BASHPID" ||
+    fail 'Could not update the live monitor.'
+  printf '%s\nStarted: %s\nSource: %s\nSource bytes: %s\nDestination: %s\nPhase: imaging\n' \
+    "$TITLE" "$started" "$source_device" "$source_size" "$(show_path "${selected_dir%/}/$image")" \
+    > "$stage/$log" || fail 'Could not write the log.'
+  section 'TRANSFER' gold
+  processing 'IMAGE CREATION'
+  pending 'GZIP VERIFICATION'
+  pending 'RAW SIZE VERIFICATION'
+  pending 'SHA256 GENERATION'
+  pending 'MANIFEST GENERATION'
+  pending 'FINAL PUBLICATION'
+  have pv && driver=pv
+  transfer_started=$SECONDS
+  if [[ $driver == pv ]] || have tr; then
+    coproc TRANSFER_REPORT { transfer_display "$driver" "$source_size" "$transfer_started"; }
+    metric_pid=$TRANSFER_REPORT_PID
+    report_input=${TRANSFER_REPORT[1]} report_output=${TRANSFER_REPORT[0]}
+    exec {metric_fd}>&"$report_input" || fail 'Could not open the transfer display stream.'
+    exec {report_input}>&- {report_output}<&-
+    pv_options=(-n -b)
+  else
+    exec {metric_fd}>&2 || fail 'Could not open the transfer progress stream.'
+  fi
+  if [[ $driver == pv ]]; then
+    as_root dd if="$source_device" bs=4M iflag=fullblock status=none |
+      pv "${pv_options[@]}" -s "$source_size" 2>&"$metric_fd" |
+      gzip -1 > "$stage/$image" || failed=1
+  else
+    as_root dd if="$source_device" bs=4M iflag=fullblock status=progress 2>&"$metric_fd" |
+      gzip -1 > "$stage/$image" || failed=1
+  fi
+  exec {metric_fd}>&-
+  if [[ -n $metric_pid ]]; then wait "$metric_pid" || :; fi
+  (( failed == 0 )) || fail 'Imaging failed. Check the source, available space and filesystem limits.'
+
+  section 'VERIFY & PUBLISH'
+  processing 'GZIP VERIFICATION / RAW BYTE COUNT'
+  printf 'Phase: verifying GZIP and byte count\n' >> "$stage/$log" || fail 'Could not update the log.'
+  raw_size=$(gzip -dc -- "$stage/$image" | wc -c) || fail 'GZIP integrity verification failed.'
+  ok 'GZIP VERIFICATION'
+  raw_size=${raw_size//[[:space:]]/}
+  [[ $raw_size == "$source_size" ]] || fail "Image size mismatch. Expected $source_size bytes, read $raw_size."
+  ok 'RAW SIZE VERIFICATION'
+
+  processing 'Computing SHA256...'
+  printf 'Phase: computing SHA256\n' >> "$stage/$log" || fail 'Could not update the log.'
+  (cd -- "$stage" && sha256sum -- "$image" > "$image.sha256") || fail 'Could not write the SHA256 checksum.'
+  read -r checksum _ < "$stage/$image.sha256" && [[ $checksum =~ ^[[:xdigit:]]{64}$ ]] ||
+    fail 'Could not read the SHA256 checksum.'
+  ok 'SHA256 GENERATION'
+  processing 'Writing manifest...'
+  printf 'Phase: writing manifest\n' >> "$stage/$log" || fail 'Could not update the log.'
+  image_size=$(stat -c %s -- "$stage/$image") || fail 'Could not read the compressed file size.'
+  if ! {
+    printf '%s\nStarted: %s\nVerified: %s\nSystem: %s\nHost: %s\nArchitecture: %s\nKernel: %s\n\n' \
+      "$TITLE" "$started" "$(date -Is)" "$system_distro" "$system_host" "$system_arch" "$system_kernel" &&
+    printf 'Source device: %s\nSource bytes: %s\nVerified uncompressed bytes: %s\n' \
+      "$source_device" "$source_size" "$raw_size" &&
+    printf 'Backup filesystem: %s (%s)\nBackup folder: %s\n\n' \
+      "$(show_path "$mount_source")" "$mount_type" "$(show_path "$selected_dir")" &&
+    printf 'Image: %s\nCompressed bytes: %s\nSHA256: %s\nLog: %s\n\nSource partition table\n%s\n' \
+      "$image" "$image_size" "$checksum" "$log" "$partitions"
+  } > "$stage/$image.manifest.txt"; then
+    fail 'Could not write the manifest.'
+  fi
+  ok 'MANIFEST GENERATION'
+  printf 'Verified uncompressed bytes: %s\nSHA256: %s\nPhase: final publication\n' \
+    "$raw_size" "$checksum" >> "$stage/$log" || fail 'Could not finalize the log.'
+
+  check_source || fail 'The source disk changed or disconnected during imaging.'
+  [[ . -ef $selected_dir ]] && check_mount "$selected_dir" "$selected_mount" "$selected_key" &&
+    [[ $mount_session == "$selected_session" ]] && separate_medium ||
+    fail 'The backup folder changed or was unmounted during imaging.'
+  processing 'Publishing the verified image and sidecars...'
+  publishing=1
+  local file
+  for file in "$image.sha256" "$image.manifest.txt" "$log"; do
+    mv -nT -- "$stage/$file" "$file" && [[ ! -e $stage/$file ]] ||
+      fail "Could not publish $file."
+  done
+  # Flush the archive data and sidecars before making the image visible.
+  sync -f -- . || fail 'Could not flush backup data to the filesystem.'
+  mv -nT -- "$stage/$image" "$image" && [[ ! -e $stage/$image ]] ||
+    fail 'Could not publish the image.'
+  sync -f -- . || fail 'Could not flush the completed backup.'
+  [[ . -ef $selected_dir ]] && check_mount "$selected_dir" "$selected_mount" "$selected_key" &&
+    [[ $mount_session == "$selected_session" ]] ||
+    fail 'The backup folder changed while publishing the image.'
+  committed=1
+  if write_record "$state_dir/destination" "$selected_dir" "$selected_mount" "$mount_key"; then
+    destination_saved=1
+    record_backup_time || warn 'Could not record the completion time.'
+  fi
+  ok 'FINAL PUBLICATION'
+  backup_success
+  # Release the active job before waiting for navigation.
+  cleanup_backup
+  trap - EXIT
+  exec {lock_fd}>&-
+  screen_back
+)
+
+safe_log_tail() {
+  local line
+  tail -n "$1" -- "$2" | while IFS= read -r line || [[ -n $line ]]; do
+    printf '  %s\n' "$(show_path "$line")"
+  done
+}
+
+monitor_frame() (
+  local state image log record phase='' source='' started='' size='' start_epoch now elapsed='' free=''
+  local processed='' seconds='' total='' speed='' eta='' pct='' rate
+  local -a job
+  section 'LIVE MONITOR'
+  job=()
+  # A record left by an interrupted process is ignored once its lock is free.
+  flock -n -E 75 "$state_dir/backup.lock" true >/dev/null 2>&1
+  state=$?
+  if (( state == 75 )) && [[ -r $state_dir/active ]]; then
+    mapfile -d '' -t job < "$state_dir/active"
+  fi
+  if (( ${#job[@]} == 6 )); then
+    field Engine ACTIVE blue
+    field 'Active jobs' 1
+    field PID "${job[5]}"
+    field Image "${job[4]}.img.gz"
+    field Destination "${job[0]}" cyan
+    if enter_destination "${job[0]}" "${job[1]}" "${job[2]}" 2>/dev/null; then
+      log="${job[3]}/${job[4]}.log"
+      if [[ ! -f $log ]]; then log="${job[4]}.log"; fi
+      image="${job[3]}/${job[4]}.img.gz"
+      if [[ ! -f $image ]]; then image="${job[4]}.img.gz"; fi
+      if [[ -f $image ]]; then size=$(stat -c %s -- "$image") || size=; fi
+      if [[ -f $log && ! -L $log ]]; then
+        while IFS= read -r record; do
+          case $record in
+            'Source: '*) source=${record#Source: } ;;
+            'Started: '*) started=${record#Started: } ;;
+            'Phase: '*) phase=${record#Phase: } ;;
+          esac
+        done < "$log"
+      fi
+      if [[ -n $started ]] && start_epoch=$(date -d "$started" +%s) && [[ $start_epoch =~ ^[0-9]+$ ]]; then
+        printf -v now '%(%s)T' -1
+        if (( now >= start_epoch )); then elapsed=$(duration "$((now - start_epoch))"); fi
+      fi
+      free=$(df -B1 --output=avail -- . | awk 'NR == 2 {print $1}') || free=
+      field Source "$source"
+      field Stage "$phase" blue
+      field 'Compressed size' "$(human_bytes "$size")"
+      field 'Available space' "$(human_bytes "$free")"
+      field Elapsed "$elapsed"
+      if [[ -f ${job[3]}/.transfer && ! -L ${job[3]}/.transfer ]] &&
+          read -r processed seconds total < "${job[3]}/.transfer" &&
+          [[ $processed =~ ^[0-9]+$ && $seconds =~ ^[0-9]+$ && $total =~ ^[1-9][0-9]*$ ]]; then
+        pct="$((processed * 100 / total))%"
+        if (( seconds > 0 )); then
+          rate=$((processed / seconds))
+          if (( rate > 0 )); then
+            speed="$(human_bytes "$rate")/s"
+            if [[ $phase == imaging ]]; then eta=$(duration "$(((total - processed) / rate))"); fi
+          fi
+        fi
+      else processed=; fi
+      field 'Raw bytes read' "${processed:+$processed B}"
+      field 'Transfer speed' "$speed"
+      field Progress "$pct"
+      field ETA "$eta"
+      if [[ -f $log && ! -L $log ]]; then
+        section 'LATEST LOG'
+        safe_log_tail 5 "$log"
+      fi
+    else
+      warn 'The active backup destination is unavailable.'
+    fi
+  else
+    field Engine IDLE
+    field Status STANDBY cyan
+    field 'Active jobs' 0
+    field Source "$auto_source"
+    load_destination
+    field Destination "$current_dir" cyan
+    field Transfer 'N/A'
+    field Progress 'N/A'
+    info 'No active backup operation.'
+  fi
+  printf '\n[R] REFRESH  [B] BACK  [Q] RETURN\n'
+)
+
+monitor() {
+  local reply status frame previous='' buffered='' enter_screen='' leave_screen='' in_screen=0 interrupted=0
+  terminal_width
+  # Use an independent viewport for live redraws. Never send scrollback erase.
+  if (( ui_tty && ui_rows >= 28 )) && have tput &&
+      enter_screen=$(tput smcup 2>/dev/null) && leave_screen=$(tput rmcup 2>/dev/null) &&
+      [[ -n $enter_screen && -n $leave_screen ]]; then
+    trap 'if (( in_screen )); then printf "%s" "$leave_screen"; fi' EXIT
+    trap 'interrupted=1' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    in_screen=1
+    printf '%s' "$enter_screen"
+  fi
+  while (( ! interrupted )); do
+    frame=$(monitor_frame 2>&1)
+    if (( interrupted )); then break; fi
+    if [[ $frame != "$previous" ]]; then
+      if (( in_screen )); then
+        # Redraw in place and erase stale line suffixes.
+        printf '\e[H%s\e[K\e[J' "${frame//$'\n'/$'\e[K\n'}"
+      else
+        printf '%s\n' "$frame"
+      fi
+      previous=$frame
+    fi
+    if IFS= read -r -t 3 reply; then
+      reply=$buffered$reply buffered=
+      case $reply in
+        [qQbB]|$'\e'|'') break ;;
+        [rR]) previous= ;;
+        *) warn 'Choose R, B or Q.' ;;
+      esac
+    else
+      status=$?
+      if (( status <= 128 )); then break; fi
+      buffered+=$reply
+      if [[ $buffered == $'\e' ]]; then break; fi
+      if (( ${#buffered} > 32 )); then buffered=; fi
+    fi
+  done
+  if (( in_screen )); then
+    printf '%s' "$leave_screen"
+    trap - EXIT INT TERM HUP
+  fi
+}
+
+dashboard() {
+  terminal_width
+  logo
+  section 'SYSTEM DASHBOARD'
+  field System "$system_distro"
+  field Host "$system_host"
+  field Architecture "$system_arch"
+  field Kernel "$system_kernel"
+  field Source "${auto_source:-Select a whole disk when creating an image}"
+  field 'Source capacity' "$(human_bytes "$auto_capacity")"
+  section 'BACKUP STORAGE'
+  local field_width=17
+  field 'Backup folder' "$current_dir" cyan
+  field Selection "$current_state"
+  dashboard_storage
+  section 'OPERATIONS'
+  if (( ui_cols >= 64 )); then
+    printf '%s STORAGE STATUS        %s SNAPSHOT LIBRARY\n' "$(paint orange '[1]')" "$(paint orange '[2]')"
+    printf '%s DELETE SNAPSHOT       %s CREATE GOLDEN IMAGE\n' "$(paint orange '[3]')" "$(paint orange '[4]')"
+    printf '%s LIVE MONITOR          %s EXIT\n' "$(paint orange '[5]')" "$(paint orange '[6]')"
+  else
+    menu_item 1 'STORAGE STATUS'
+    menu_item 2 'SNAPSHOT LIBRARY'
+    menu_item 3 'DELETE SNAPSHOT'
+    menu_item 4 'CREATE GOLDEN IMAGE'
+    menu_item 5 'LIVE MONITOR'
+    menu_item 6 EXIT
+  fi
+  printf '\n'
+}
+
+package_guidance() {
+  local packages='bash coreutils findutils util-linux gzip sudo'
+  info 'Install or update the required tools using your distribution package manager as administrator.'
+  if have apt-get; then info "apt-get install $packages"
+  elif have dnf; then info "dnf install $packages"
+  elif have yum; then info "yum install $packages"
+  elif have zypper; then info "zypper install $packages"
+  elif have pacman; then info "pacman -S --needed $packages"
+  elif have apk; then info 'apk add bash coreutils findutils findmnt lsblk flock util-linux-misc gzip sudo'
+  elif have xbps-install; then info "xbps-install -S $packages"
+  else info "Install these packages or their equivalents: $packages"; fi
+}
+
+check_dependencies() {
+  local tool version core_version util_version details missing=0
+  if (( BASH_VERSINFO[0] < 4 || ( BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+    error 'Bash 4.4 or newer is required.'
+    package_guidance
+    return 1
+  fi
+  for tool in findmnt lsblk flock blockdev df du find sort numfmt dd gzip wc sha256sum stat sync \
+      mktemp mv awk date uname ls tail mkdir rm; do
+    if ! have "$tool"; then error "Missing command: $tool"; missing=1; fi
+  done
+  if (( EUID == 0 )); then elevate=
+  elif have sudo; then elevate=sudo
+  elif have doas; then elevate=doas
+  else error 'sudo or doas is required to read a source disk as a regular user.'; missing=1; fi
+  if (( missing )); then package_guidance; return 1; fi
+
+  core_version=$(sort --version 2>/dev/null) || core_version=
+  if [[ $core_version =~ GNU\ coreutils\)\ ([0-9]+)\.([0-9]+) ]] &&
+      (( BASH_REMATCH[1] > 8 || ( BASH_REMATCH[1] == 8 && BASH_REMATCH[2] >= 24) )); then
+    for tool in date df du mktemp mv numfmt sort stat sync; do
+      version=$("$tool" --version 2>/dev/null) || version=
+      if [[ $version != *'GNU coreutils'* ]]; then error "GNU $tool is required on PATH."; missing=1; fi
+    done
+  else
+    error 'GNU coreutils 8.24 or newer is required on PATH.'
+    missing=1
+  fi
+  if ! findmnt -knrv -o ID,TARGET,SOURCE,FSTYPE,MAJ:MIN,UUID,FSROOT,FS-OPTIONS,VFS-OPTIONS >/dev/null ||
+      ! lsblk -snrpo NAME,MAJ:MIN,TYPE,WWN >/dev/null ||
+      ! lsblk -bdnro SIZE,SERIAL >/dev/null; then
+    error 'Update util-linux. findmnt or lsblk does not support the required Linux mount and topology queries.'
+    missing=1
+  fi
+  details=$(flock --help 2>/dev/null) || details=
+  if [[ $details != *--conflict-exit-code* ]]; then error 'The util-linux version of flock is required.'; missing=1; fi
+  if (( missing )); then package_guidance; return 1; fi
+
+  if [[ $1 == report ]]; then
+    util_version=$(findmnt --version 2>/dev/null) || util_version='findmnt version unavailable'
+    printf 'Bash %s\n%s\n%s\n' "$BASH_VERSION" "${core_version%%$'\n'*}" "${util_version%%$'\n'*}"
+    if have pv; then info 'Progress viewer: pv'; else info 'Progress viewer: dd (optional package: pv)'; fi
+    ok 'Required tools are available.'
+  fi
+}
+
+build_info() {
+  local distro architecture kernel core=N/A util=N/A progress=N/A digest=N/A output file=${BASH_SOURCE[0]}
+  distro=$(system_name) || distro=N/A
+  architecture=$(uname -m 2>/dev/null) || architecture=N/A
+  kernel=$(uname -r 2>/dev/null) || kernel=N/A
+  if output=$(sort --version 2>/dev/null) && [[ $output =~ GNU\ coreutils\)\ ([0-9]+([.][0-9]+)+) ]]; then
+    core=${BASH_REMATCH[1]}
+  fi
+  if output=$(findmnt --version 2>/dev/null) && [[ $output =~ util-linux[[:blank:]]+([^[:space:]]+) ]]; then
+    util=${BASH_REMATCH[1]}
+  fi
+  if have pv; then progress=pv; elif have dd; then progress=dd; fi
+  if [[ $file != */* && ! -f $file ]]; then file=$(type -P -- "$file") || file=; fi
+  if [[ -f $file && -r $file ]] && have sha256sum && output=$(sha256sum < "$file") &&
+      [[ ${output%% *} =~ ^[[:xdigit:]]{64}$ ]]; then
+    digest=${output%% *}
+  fi
+  printf '%-14s : %s\n' \
+    Product 'GROTAXE Golden Image Manager' Version "$VERSION" Build "PATCH #$REVISION" \
+    OS "$distro" Architecture "$architecture" Kernel "$kernel" Bash "$BASH_VERSION" \
+    Coreutils "$core" util-linux "$util" 'Progress tool' "$progress" SHA256 "$digest"
+}
+
+help_text() {
+  printf '%s\n\n' "$TITLE"
+  cat <<'HELP'
+Usage: goldenman [--compact] [--theme orange|green|amber|plain]
+       goldenman --version | --build-info | --check-dependencies | --help
+
+Create, inspect, verify or delete full Linux disk images. The dashboard also
+reports storage usage and monitors an active backup.
+
+Requires Bash 4.4+, GNU coreutils, util-linux, findutils, gzip and awk.
+sudo or doas is required for raw disk reads from a regular account.
+pv is optional; GNU dd provides the fallback.
+--build-info reports the internal revision, tool versions and script SHA256.
+
+The source is the whole disk backing the root filesystem. If the topology is
+ambiguous, select the source manually. Write images to a separate physical
+disk. The current session, saved preference, last successful backup and
+invocation directory determine selection in that order.
+
+Snapshot Library verifies the selected archive against its SHA256 sidecar,
+checks GZIP integrity and compares the exact byte count when known.
+Live disk imaging does not provide a consistent application snapshot or a
+guarantee of bootability. For SSH, allocate a PTY (ssh -t) for terminal modes.
+NO_COLOR, TERM=dumb and GOLDENMAN_ASCII=1 are supported.
+HELP
+}
+
+main() {
+  local mode=run
+  while (( $# )); do
+    case $1 in
+      --version) printf '%s\n' "$TITLE"; return ;;
+      --build-info) build_info; return ;;
+      --help|-h) help_text; return ;;
+      --check-dependencies) mode=report ;;
+      --compact) force_compact=1 ;;
+      --theme)
+        shift
+        case ${1:-} in orange|green|amber|plain) ui_theme=$1 ;; *) fail 'Choose orange, green, amber or plain.' ;; esac ;;
+      *) fail "Unknown argument: $1" ;;
+    esac
+    shift
+  done
+  [[ $OSTYPE == linux* ]] || fail 'Run goldenman on Linux.'
+  theme_init
+  local choice boot_id state_dir invocation_dir invocation_mount='' invocation_key='' elevate
+  local auto_source='' auto_number='' auto_wwn='' auto_capacity=''
+  local current_dir current_mount current_key current_state
+  local session_dir='' session_mount='' session_key='' dashboard_token='' dashboard_count=''
+  local system_distro system_arch system_kernel system_host
+  local -a disks=() disk_numbers=() disk_wwns=()
+  check_dependencies "$mode" || return 1
+  [[ $mode == report ]] && return 0
+  IFS= read -r -d '' invocation_dir < <(physical_directory .) || fail 'Could not resolve the invocation directory.'
+  read -r boot_id < /proc/sys/kernel/random/boot_id || fail 'Could not read the Linux boot ID.'
+  if [[ . -ef $invocation_dir ]] && read_mount "$invocation_dir"; then
+    invocation_mount=$mount_path invocation_key=$mount_key
+  fi
+  system_distro=$(system_name) || system_distro=Linux
+  system_arch=$(uname -m) || system_arch=unknown
+  system_kernel=$(uname -r) || system_kernel=unknown
+  system_host=$(uname -n) || system_host=unknown
+  if root_disks && (( ${#disks[@]} == 1 )); then
+    auto_source=${disks[0]} auto_number=${disk_numbers[0]} auto_wwn=${disk_wwns[0]}
+    auto_capacity=$(lsblk -bdnro SIZE -- "$auto_source") || auto_capacity=
+  fi
+  state_dir=${XDG_STATE_HOME:-}
+  if [[ $state_dir != /* ]]; then
+    [[ ${HOME:-} == /* ]] || fail 'Set HOME or an absolute XDG_STATE_HOME for private application state.'
+    state_dir="$HOME/.local/state"
+  fi
+  state_dir="${state_dir%/}/grotaxe-goldenman"
+  (umask 077; mkdir -p -- "$state_dir") || fail 'Could not create the settings directory.'
+  while true; do
+    load_destination
+    dashboard
+    prompt 'SELECT OPTION > ' choice || return 0
+    case $choice in
+      1) storage_screen ;;
+      2) snapshot_library ;;
+      3) manage_snapshots || screen_back ;;
+      4) create_backup || screen_back ;;
+      5) monitor ;;
+      6|[qQ]) return 0 ;;
+      ''|[bB]) ;;
+      *) warn 'Invalid choice.' ;;
+    esac
+  done
+}
+
+main "$@"

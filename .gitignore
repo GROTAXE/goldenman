@@ -1,0 +1,13 @@
+# System images and associated metadata
+*.img
+*.img.gz
+*.img.zst
+*.img.gz.*
+*.manifest.txt
+*.log
+*.rollback.*
+*.candidate
+*.trace
+.goldenman*
+.DS_Store
+__pycache__/
