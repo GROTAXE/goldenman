@@ -4,7 +4,7 @@
 
 **Golden Image Manager — lightweight Linux system imaging and backup management.**
 
-[![Version](https://img.shields.io/badge/version-0.1.0-orange)](CHANGELOG.md) [![Platform](https://img.shields.io/badge/platform-Linux-555555)](#compatibility) [![Language](https://img.shields.io/badge/language-Bash-555555)](#compatibility)
+[![Version](https://img.shields.io/badge/version-0.1.1-orange)](CHANGELOG.md) [![Platform](https://img.shields.io/badge/platform-Linux-555555)](#compatibility) [![Language](https://img.shields.io/badge/language-Bash-555555)](#compatibility)
 
 [Why GOLDENMAN?](#why-goldenman) · [Features](#features) · [Installation](#installation) · [Quick Start](#quick-start) · [Compatibility](#compatibility) · [Documentation](#documentation)
 
@@ -42,7 +42,7 @@ Launch as your regular user:
 goldenman
 ```
 
-The installer checks dependencies and installs to `/usr/local/bin/goldenman`. See the [usage guide](docs/USAGE.md) for dependencies, updates and manual installation.
+The installer checks dependencies and installs to `/usr/local/bin/goldenman`. On Ubuntu 26.04 with uutils as the default, install the `gnu-coreutils` package if the GNU commands are missing. GOLDENMAN finds the `gnu`-prefixed commands automatically. See the [usage guide](docs/USAGE.md) for package commands, updates and manual installation.
 
 ## Quick Start
 
@@ -53,8 +53,8 @@ The installer checks dependencies and installs to `/usr/local/bin/goldenman`. Se
 
 ## Compatibility
 
-- Linux, Bash 4.4+, GNU coreutils 8.24+ and compatible standard Linux utilities.
-- Physical imaging demonstrated during development on Ubuntu 24.04 LTS / RISC-V64 (Orange Pi RV2). Other Linux platforms have not been comprehensively qualified.
+- Linux, Bash 4.4+, GNU Coreutils 8.24+ and compatible standard Linux utilities. Standard and prefixed GNU executables can be used together. Run `goldenman --check-dependencies` or `goldenman --build-info` to see the selected versions and executable paths.
+- Physical imaging was demonstrated with v0.1.0 on Ubuntu 24.04 LTS / RISC-V64 (Orange Pi RV2). The v0.1.1 compatibility changes were exercised with simulated Linux device layouts.
 - Local terminals and SSH sessions with a PTY; `pv` and `tput` are optional.
 
 ## Documentation
@@ -63,7 +63,7 @@ The installer checks dependencies and installs to `/usr/local/bin/goldenman`. Se
 - [Security and limitations](SECURITY.md) — safe operation and vulnerability reporting.
 - [Changelog](CHANGELOG.md) — public release history.
 
-**Important:** v0.1.0 creates and manages disk images; built-in restore is not included. Live imaging does not guarantee filesystem or database consistency, and physical recovery and bootability have not been verified. Images are not encrypted. See the [usage guide](docs/USAGE.md#recovery-and-limitations) before relying on an image for recovery.
+**Important.** Live imaging does not guarantee filesystem or database consistency. Restore uses external tools, and physical recovery and bootability have not been verified. Store images securely because they contain unencrypted disk data. See the [usage guide](docs/USAGE.md#recovery-and-limitations) before relying on an image for recovery.
 
 ## License
 

@@ -6,15 +6,21 @@
 
 ## Requirements
 
-Linux with Bash 4.4+, GNU coreutils 8.24+ (actual command capability checks also apply), util-linux, findutils, gzip, awk and sudo or doas for privileged disk reads from an ordinary account. Optional: pv for transfer progress and ncurses/terminfo utilities (`tput`) for full terminal display. A separately mounted supported physical backup disk with a writable directory is required. macOS and Windows are not supported runtimes.
+Linux with Bash 4.4+, GNU Coreutils 8.24+, util-linux, findutils, gzip, awk and sudo or doas for privileged disk reads from an ordinary account. The installer also uses `cmp` from diffutils. Optional tools include `pv` for transfer progress and `tput` for terminal display. Use a separately mounted physical backup disk with a writable directory.
 
-Example dependencies on Debian/Ubuntu:
+On Debian or Ubuntu with GNU Coreutils as the default, install any missing packages with:
 
 ```sh
-sudo apt install bash coreutils util-linux findutils gzip mawk sudo pv ncurses-bin
+sudo apt install bash coreutils util-linux findutils diffutils gzip mawk sudo
 ```
 
-Other distributions may require different package names. Full cross-platform compatibility has not been established.
+On Ubuntu 26.04 with uutils as the default, install the [GNU Coreutils package](https://packages.ubuntu.com/en/resolute/gnu-coreutils) for the prefixed commands:
+
+```sh
+sudo apt install bash gnu-coreutils util-linux findutils diffutils gzip mawk sudo
+```
+
+Other distributions may use different package names. GOLDENMAN prefers compatible standard names for each utility, then tries `gnu`- and `g`-prefixed names. It searches `PATH` and common GNU tool directories such as `/usr/lib/gnu-coreutils/bin`. Privileged commands must resolve to trusted system paths. Run `goldenman --check-dependencies` for validation or `goldenman --build-info` for build and tool details. The resolution mode describes the selected GNU executable names. `STANDARD` uses standard names, `PREFIXED` uses prefixed names and `MIXED` uses both.
 
 ## Installation
 
@@ -29,11 +35,15 @@ goldenman --version
 
 The installer does not install dependencies or read or write raw disk contents; the dependency check queries Linux device and mount metadata. It leaves an identical installed executable unchanged and refuses to replace a different file by default. After checking the existing executable and stopping all GOLDENMAN sessions, use `bash install.sh --replace` for an intentional update. This preserves a verified rollback copy and prints its path.
 
+On Ubuntu with uutils, use `/usr/bin/gnusha256sum -c SHA256SUMS` if you want to use GNU for the independent release checksum check. The installer selects its own verified GNU checksum tool.
+
 For manual installation, first ensure the destination does not contain an unrelated executable:
 
 ```sh
-sudo install -o root -g root -m 0755 goldenman /usr/local/bin/goldenman
+sudo /usr/bin/install -o root -g root -m 0755 goldenman /usr/local/bin/goldenman
 ```
+
+For the manual command on Ubuntu with prefixed GNU tools, use `/usr/bin/gnuinstall`. The standard installer handles either layout automatically.
 
 To uninstall, stop all GOLDENMAN sessions and verify that `/usr/local/bin/goldenman` contains this utility before removing it with administrator privileges. Backup images, rollback copies and per-user settings are not automatically deleted.
 
@@ -52,10 +62,13 @@ Useful commands:
 ```sh
 goldenman --help
 goldenman --check-dependencies
+goldenman --build-info
 goldenman --compact
 goldenman --theme amber
 NO_COLOR=1 goldenman
 ```
+
+For a compatibility check before upgrading an existing installation, run `bash ./install.sh --check` and `bash ./goldenman --build-info` from the extracted candidate directory. The repository test `python3 tests/coreutils_compat.py` runs simulated Linux layouts using temporary files and locally available GNU executables.
 
 ## Image format
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] — GNU Coreutils coexistence (GM-COMPAT-001)
+
+- Resolve each GNU Coreutils 8.24+ command individually, including Ubuntu's `gnu`-prefixed programs and mixed GNU/uutils setups.
+- Use validated absolute paths for privileged disk reads and installation commands.
+- Report the default implementation, selected GNU versions, resolution mode and executable paths in dependency and build diagnostics.
+
 ## [0.1.0] — Initial public release
 
 - Full-device RAW + GZIP imaging with integrity checks and SHA-256 checksums.

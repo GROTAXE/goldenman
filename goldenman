@@ -1,15 +1,227 @@
 #!/usr/bin/env bash
 # GROTAXE Golden Image Manager for Linux (Bash 4.4+).
-# PATCH #003.5 — Product Logo Refinement
+# GM-COMPAT-001 — GNU Coreutils coexistence
 set -uo pipefail
 shopt -s nullglob
 unset CDPATH
 UI_LOCALE=${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}
 export LC_ALL=C
 
-TITLE='GROTAXE Golden Image Manager (v.0.1.0)'
-VERSION=0.1.0
-REVISION=003.5
+if (( BASH_VERSINFO[0] < 4 || ( BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+  printf '[XX] Bash 4.4 or newer is required.\n' >&2
+  exit 1
+fi
+
+TITLE='GROTAXE Golden Image Manager (v.0.1.1)'
+VERSION=0.1.1
+REVISION=GM-COMPAT-001
+
+# BEGIN shared GNU Coreutils resolver (canonical copy in goldenman)
+declare -A gm_core_path=() gm_core_version=() gm_core_kind=() gm_default_kind=() gm_core_error=()
+gm_system_dirs=(/usr/bin /bin /usr/sbin /sbin /usr/local/bin /usr/local/sbin
+  /usr/lib/gnu-coreutils /usr/lib/gnu-coreutils/bin /usr/lib/coreutils /usr/lib/coreutils/bin
+  /usr/libexec/gnu-coreutils /usr/libexec/coreutils)
+gm_stat='' gm_readlink='' gm_trust_ready=0
+
+gm_version() {
+  local banner=$1 first=${1%%$'\n'*}
+  local version_pattern='([0-9]+)\.([0-9]+)(\.[0-9]+)?'
+  if [[ $first =~ \(GNU\ coreutils\)[[:blank:]]+$version_pattern ||
+      ( $banner == *'Free Software Foundation, Inc.'* &&
+        $first =~ \(coreutils\)[[:blank:]]+$version_pattern ) ]]; then
+    printf '%s' "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+  else return 1; fi
+}
+
+gm_supported_version() {
+  local version=$1 major minor
+  IFS=. read -r major minor _ <<< "$version"
+  (( 10#$major > 8 || (10#$major == 8 && 10#$minor >= 24) ))
+}
+
+# Fixed, OS-managed bootstrap paths. Use only the small stat/readlink
+# interface needed for metadata, even if the vendor default is uutils.
+gm_system_probe() {
+  local tool=$1 dir prefix file result
+  for dir in /usr/bin /bin; do
+    for prefix in gnu '' g; do
+      file="$dir/$prefix$tool"
+      [[ -f $file && -x $file ]] || continue
+      case $tool in
+        readlink) result=$("$file" -e -- / 2>/dev/null) && [[ $result == / ]] || continue ;;
+        stat) result=$("$file" -L -c '%u %a' -- / 2>/dev/null) &&
+          [[ $result =~ ^0[[:blank:]][0-7]{1,4}$ ]] || continue ;;
+      esac
+      printf '%s' "$file"
+      return
+    done
+  done
+  return 1
+}
+
+gm_trusted_path() {
+  local path=$1 real member metadata owner mode count=0
+  local -a members=()
+  [[ $path == /* && -n $gm_stat && -n $gm_readlink ]] || return 1
+  case $path in
+    /usr/*|/bin|/bin/*|/sbin|/sbin/*|/opt/*|/nix/store/*) ;;
+    *) return 1 ;;
+  esac
+  case $path/ in *"/../"*|*"/./"*|*"//"*) return 1 ;; esac
+  real=$("$gm_readlink" -e -- "$path" 2>/dev/null) || return 1
+  case $real in
+    /usr/*|/bin|/bin/*|/sbin|/sbin/*|/opt/*|/nix/store/*) ;;
+    *) return 1 ;;
+  esac
+  for member in "$real" "${path%/*}"; do
+    while [[ -n $member && $member != / ]]; do
+      members+=("$member")
+      member=${member%/*}
+    done
+  done
+  members+=(/)
+  metadata=$("$gm_stat" -L -c '%u %a' -- "${members[@]}" 2>/dev/null) || return 1
+  while read -r owner mode; do
+    [[ $owner == 0 && $mode =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 8#022) == 0 )) || return 1
+    count=$((count + 1))
+  done <<< "$metadata"
+  (( count == ${#members[@]} )) || return 1
+  printf '%s' "$real"
+}
+
+gm_init_trust() {
+  (( gm_trust_ready )) && return 0
+  gm_readlink=$(gm_system_probe readlink) && gm_stat=$(gm_system_probe stat) || return 1
+  # Keep the anchored command name for vendor multicall binaries.
+  gm_trusted_path "$gm_readlink" >/dev/null && gm_trusted_path "$gm_stat" >/dev/null || return 1
+  gm_trust_ready=1
+}
+
+gm_prepare_root_path() {
+  (( EUID == 0 )) || return 0
+  gm_init_trust || return 1
+  local dir real safe=''
+  local -a inherited=()
+  IFS=: read -r -a inherited <<< "${PATH:-}"
+  for dir in "${inherited[@]}" "${gm_system_dirs[@]}"; do
+    if [[ -d $dir ]] && real=$(gm_trusted_path "${dir%/}") && [[ :$safe: != *":$real:"* ]]; then
+      safe+="${safe:+:}$real"
+    fi
+  done
+  [[ -n $safe ]] || return 1
+  export PATH="$safe"
+}
+
+gm_candidates() {
+  local name=$1 dir
+  type -aP -- "$name" 2>/dev/null || :
+  for dir in "${gm_system_dirs[@]}"; do printf '%s/%s\n' "$dir" "$name"; done
+}
+
+gm_trusted_command() {
+  local name=$1 file trusted
+  gm_init_trust || return 1
+  while IFS= read -r file; do
+    [[ -f $file && -x $file ]] || continue
+    if trusted=$(gm_trusted_path "$file"); then
+      printf '%s' "$trusted"
+      return
+    fi
+  done < <(gm_candidates "$name")
+  return 1
+}
+
+gm_resolve() {
+  local tool=$1 scope=${2:-regular} default banner='' version candidate trusted prefix kind
+  local -A tried=()
+  gm_default_kind[$tool]=UNKNOWN
+  gm_core_error[$tool]='GNU Coreutils 8.24+ executable unavailable'
+  if [[ $scope == trusted ]] && ! gm_init_trust; then
+    gm_core_error[$tool]='System stat/readlink trust probes unavailable'
+    return 1
+  fi
+  default=$(type -P -- "$tool" 2>/dev/null) || default=
+  if [[ -n $default ]] && { [[ $scope == regular ]] || gm_trusted_path "$default" >/dev/null; }; then
+    banner=$(LC_ALL=C "$default" --version 2>/dev/null) || banner=
+  fi
+  if gm_version "$banner" >/dev/null; then gm_default_kind[$tool]=GNU
+  elif [[ ${banner,,} == *uutils* || ${banner,,} == *'rust coreutils'* ]]; then gm_default_kind[$tool]=uutils/Rust; fi
+  for prefix in '' gnu g; do
+    while IFS= read -r candidate; do
+      [[ -n $candidate && -f $candidate && -x $candidate ]] || continue
+      [[ $candidate == /* ]] || candidate="$PWD/$candidate"
+      [[ ! ${tried[$candidate]+yes} ]] || continue
+      tried[$candidate]=1
+      if [[ $scope == trusted ]]; then
+        if ! trusted=$(gm_trusted_path "$candidate"); then
+          gm_core_error[$tool]="Untrusted executable rejected: $candidate"
+          continue
+        fi
+      else
+        trusted=$candidate
+      fi
+      banner=$(LC_ALL=C "$trusted" --version 2>/dev/null) || continue
+      version=$(gm_version "$banner") || continue
+      if ! gm_supported_version "$version"; then
+        gm_core_error[$tool]="GNU $version at $trusted requires an upgrade to 8.24+"
+        continue
+      fi
+      kind=STANDARD
+      if [[ -n $prefix ]]; then kind=PREFIXED; fi
+      gm_core_path[$tool]=$trusted gm_core_version[$tool]=$version gm_core_kind[$tool]=$kind
+      unset 'gm_core_error[$tool]'
+      return 0
+    done < <(gm_candidates "$prefix$tool")
+  done
+  return 1
+}
+
+gm_core() {
+  local name=$1
+  shift
+  "${gm_core_path[$name]}" "$@"
+}
+
+gm_report() {
+  local tool version key joined='' runtime=N/A defaults=N/A
+  local -A versions=() kinds=() implementations=()
+  for tool in "$@"; do
+    implementations[${gm_default_kind[$tool]:-UNKNOWN}]=1
+    [[ ${gm_core_path[$tool]+yes} ]] || continue
+    version=${gm_core_version[$tool]}
+    if [[ ! ${versions[$version]+yes} ]]; then
+      versions[$version]=1
+      joined+="${joined:+, }$version"
+    fi
+    kinds[${gm_core_kind[$tool]}]=1
+  done
+  if [[ ${kinds[STANDARD]+yes} && ${kinds[PREFIXED]+yes} ]]; then runtime=MIXED
+  elif [[ ${kinds[STANDARD]+yes} ]]; then runtime=STANDARD
+  elif [[ ${kinds[PREFIXED]+yes} ]]; then runtime=PREFIXED; fi
+  for key in GNU uutils/Rust UNKNOWN; do
+    if [[ ${implementations[$key]+yes} ]]; then
+      if [[ $defaults == N/A ]]; then defaults=$key; else defaults+=", $key"; fi
+    fi
+  done
+  printf 'Default Coreutils implementation: %s\nSelected GNU Coreutils version: %s\nRuntime resolution mode: %s\n' \
+    "$defaults" "${joined:-N/A}" "$runtime"
+  printf 'Resolved executable paths:\n'
+  for tool in "$@"; do
+    if [[ ${gm_core_path[$tool]+yes} ]]; then
+      printf '  %-12s %s (GNU %s)\n' "$tool" "${gm_core_path[$tool]}" "${gm_core_version[$tool]}"
+    else
+      printf '  %-12s %s\n' "$tool" "${gm_core_error[$tool]:-Unavailable}"
+    fi
+  done
+}
+
+gm_coreutils_guidance() {
+  printf '%s\n' \
+    'Install or update GNU Coreutils 8.24+ using your distribution package manager.' \
+    'On Ubuntu with uutils as the default, install the gnu-coreutils package for the gnu-prefixed commands.' \
+    'On distributions with GNU commands as the default, install or update the coreutils package.'
+}
+# END shared GNU Coreutils resolver
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
@@ -67,7 +279,7 @@ PALETTE
 terminal_width() {
   local width='' height='' measured
   if (( ui_tty )); then
-    if [[ -t 0 ]] && have stty && measured=$(stty size 2>/dev/null); then
+    if [[ -t 0 ]] && [[ ${gm_core_path[stty]:-} ]] && measured=$(gm_core stty size 2>/dev/null); then
       read -r height width <<< "$measured"
     elif have tput; then
       width=$(tput cols 2>/dev/null) || width=
@@ -238,7 +450,7 @@ human_bytes() {
   local formatted
   if [[ ! $1 =~ ^[0-9]+$ ]]; then printf 'N/A'
   elif (( $1 < 1024 )); then printf '%s B' "$1"
-  elif formatted=$(numfmt --to=iec-i --format='%.1f' --round=nearest -- "$1") &&
+  elif formatted=$(gm_core numfmt --to=iec-i --format='%.1f' --round=nearest -- "$1") &&
       [[ $formatted =~ ^([0-9]+\.[0-9])([[:alpha:]]+)$ ]]; then
     printf '%s %sB' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   else printf '%s B' "$1"; fi
@@ -278,7 +490,7 @@ system_name() (
     printf '%s\n' "$name"
     return
   done
-  uname -s
+  gm_core uname -s
 )
 
 # Resolve the filesystem actually visible at a path. Raw findmnt output
@@ -338,17 +550,17 @@ enter_destination() {
 write_record() {
   local file=$1 temp
   shift
-  temp=$(mktemp -- "$state_dir/.state.XXXXXXXX") || return 1
-  if ! { printf '%s\0' "$@" > "$temp" && sync -- "$temp" && mv -fT -- "$temp" "$file"; }; then
-    rm -f -- "$temp"
+  temp=$(gm_core mktemp -- "$state_dir/.state.XXXXXXXX") || return 1
+  if ! { printf '%s\0' "$@" > "$temp" && gm_core sync -- "$temp" && gm_core mv -fT -- "$temp" "$file"; }; then
+    gm_core rm -f -- "$temp"
     return 1
   fi
 }
 
 record_backup_time() {
   local completed fingerprint
-  completed=$(date -Is) &&
-    fingerprint=$(TZ=UTC0 stat -c '%d:%i:%z' -- "$state_dir/destination") &&
+  completed=$(gm_core date -Is) &&
+    fingerprint=$(TZ=UTC0 gm_core stat -c '%d:%i:%z' -- "$state_dir/destination") &&
     write_record "$state_dir/last-backup" "$completed" "$fingerprint"
 }
 
@@ -358,7 +570,7 @@ last_backup_time() {
      -f $state_dir/last-backup && ! -L $state_dir/last-backup ]] || return
   { IFS= read -r -d '' completed && IFS= read -r -d '' recorded_fingerprint; } < "$state_dir/last-backup" || return
   [[ $completed =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || return
-  fingerprint=$(TZ=UTC0 stat -c '%d:%i:%z' -- "$state_dir/destination" 2>/dev/null) || return
+  fingerprint=$(TZ=UTC0 gm_core stat -c '%d:%i:%z' -- "$state_dir/destination" 2>/dev/null) || return
   [[ $recorded_fingerprint == "$fingerprint" ]] || return
   printf '%s %s' "${completed:0:10}" "${completed:11:8}"
 }
@@ -399,7 +611,7 @@ unavailable_destination() {
 storage_metrics() {
   local rows computed
   storage_total= storage_used= storage_free= storage_pct= storage_pct_label=
-  rows=$(df -B1 --output=size,used,avail,pcent -- "$1") || return 1
+  rows=$(gm_core df -B1 --output=size,used,avail,pcent -- "$1") || return 1
   read -r storage_total storage_used storage_free _ <<< "${rows#*$'\n'}"
   # df's utilization denominator excludes reserved space. Use its unrounded
   # byte counts, and keep the filesystem capacity as a separate number.
@@ -531,7 +743,7 @@ dashboard_storage() {
     warn 'Select a writable directory on this device.'
   fi
   storage_summary "$current_mount"
-  if token=$(stat -c '%d:%i:%y' -- "$current_dir" 2>/dev/null) && [[ -r $current_dir && -x $current_dir ]]; then
+  if token=$(gm_core stat -c '%d:%i:%y' -- "$current_dir" 2>/dev/null) && [[ -r $current_dir && -x $current_dir ]]; then
     token="$current_dir:$current_key:$token"
     if [[ $token != "$dashboard_token" ]]; then
       dashboard_token=$token
@@ -583,13 +795,13 @@ show_status() (
     field 'Measurement' UNAVAILABLE yellow
     return
   fi
-  rows=$(du -sx -B1 -- . 2>/dev/null) || measurement=PARTIAL
+  rows=$(gm_core du -sx -B1 -- . 2>/dev/null) || measurement=PARTIAL
   read -r bytes _ <<< "$rows"
   [[ $bytes =~ ^[0-9]+$ ]] || measurement=UNAVAILABLE
   field 'Accessible usage' "$(human_bytes "$bytes")"
   snapshot_files
   for image in "${snapshots[@]}"; do
-    if size=$(stat -c %s -- "$image" 2>/dev/null) && [[ $size =~ ^[0-9]+$ ]]; then
+    if size=$(gm_core stat -c %s -- "$image" 2>/dev/null) && [[ $size =~ ^[0-9]+$ ]]; then
       (( total += size ))
     else
       image_partial=' (partial)'
@@ -624,17 +836,17 @@ snapshot_order() {
   for file in "${snapshots[@]}"; do
     case $1 in
       filename) value=0 ;;
-      size) value=$(stat -c %s -- "$file") || value=0 ;;
-      *) value=$(stat -c %Y -- "$file") || value=0 ;;
+      size) value=$(gm_core stat -c %s -- "$file") || value=0 ;;
+      *) value=$(gm_core stat -c %Y -- "$file") || value=0 ;;
     esac
     printf '%s\t%s\0' "$value" "$file"
-  done | sort -z -t $'\t' "${order[@]}" -k2,2 | while IFS= read -r -d '' row; do
+  done | gm_core sort -z -t $'\t' "${order[@]}" -k2,2 | while IFS= read -r -d '' row; do
     printf '%s\0' "${row#*$'\t'}"
   done
 }
 
 snapshot_stamp() {
-  [[ -f $1 && ! -L $1 ]] && stat -c '%d:%i:%s:%y:%z' -- "$1"
+  [[ -f $1 && ! -L $1 ]] && gm_core stat -c '%d:%i:%s:%y:%z' -- "$1"
 }
 
 snapshot_fingerprint() {
@@ -647,7 +859,7 @@ snapshot_fingerprint() {
 
 verification_path() {
   local digest
-  digest=$(printf '%s\0' "$current_dir" "$current_key" "$1" | sha256sum) || return
+  digest=$(printf '%s\0' "$current_dir" "$current_key" "$1" | gm_core sha256sum) || return
   printf '%s/verify-%s' "$state_dir" "${digest%% *}"
 }
 
@@ -666,7 +878,7 @@ last_verification() {
 
 snapshot_row() {
   local i=$1 file=$2 metadata size timestamp checked checks='CHECKSUM MISSING' manifest='MANIFEST MISSING' log='LOG MISSING'
-  metadata=$(stat -c '%s %y' -- "$file") || metadata=
+  metadata=$(gm_core stat -c '%s %y' -- "$file") || metadata=
   read -r size timestamp <<< "$metadata"
   [[ ! -L $file.sha256 && -f $file.sha256 ]] && checks='CHECKSUM PRESENT'
   [[ ! -L $file.manifest.txt && -f $file.manifest.txt ]] && manifest='MANIFEST PRESENT'
@@ -697,7 +909,7 @@ snapshot_library_view() (
   local size image total=0 i start=$2 last field_width=17
   snapshot_files
   for image in "${snapshots[@]}"; do
-    if size=$(stat -c %s -- "$image") && [[ $size =~ ^[0-9]+$ ]]; then (( total += size )); fi
+    if size=$(gm_core stat -c %s -- "$image") && [[ $size =~ ^[0-9]+$ ]]; then (( total += size )); fi
   done
   field Images "${#snapshots[@]}"
   field 'Total image size' "$(human_bytes "$total")"
@@ -802,7 +1014,7 @@ snapshot_stream() {
   if (( ui_draw )) && have pv; then
     pv -p -t -e -r -b -s "$verify_size" -- "$image"
   else
-    cat -- "$image"
+    gm_core cat -- "$image"
   fi
 }
 
@@ -818,17 +1030,17 @@ snapshot_verify() {
   [[ . -ef $current_dir ]] && check_mount "$current_dir" "$current_mount" "$current_key" &&
     [[ $mount_session == "$selected_session" && $(snapshot_fingerprint "$image") == "$before" ]] ||
     fail 'The snapshot or its filesystem changed.'
-  verify_size=$(stat -c %s -- "$image") || fail 'The selected image is unavailable.'
+  verify_size=$(gm_core stat -c %s -- "$image") || fail 'The selected image is unavailable.'
   if manifest_fields "$image.manifest.txt"; then manifest=PRESENT; fi
   expected_sha=$(checksum_expected "$image.sha256")
   check_status=$?
   if (( check_status == 0 )); then
     processing 'SHA256 CHECK'
-    if actual=$(snapshot_stream | sha256sum) && [[ ${actual%% *} == "$expected_sha" ]]; then sha_result=PASS
+    if actual=$(snapshot_stream | gm_core sha256sum) && [[ ${actual%% *} == "$expected_sha" ]]; then sha_result=PASS
     else sha_result=FAIL; fi
   elif (( check_status == 2 )); then sha_result=FAIL; fi
   processing 'GZIP INTEGRITY / RAW BYTE COUNT'
-  if raw=$(snapshot_stream | gzip -dc | wc -c); then
+  if raw=$(snapshot_stream | gzip -dc | gm_core wc -c); then
     gzip_result=PASS
     raw=${raw//[[:space:]]/}
     if [[ -n $expected ]]; then
@@ -875,8 +1087,8 @@ snapshot_details() {
     section 'SNAPSHOT DETAILS' gold
     ratio=
     manifest_fields "$image.manifest.txt" || :
-    size=$(stat -c %s -- "$image") || size=
-    modified=$(stat -c %y -- "$image") || modified=
+    size=$(gm_core stat -c %s -- "$image") || size=
+    modified=$(gm_core stat -c %y -- "$image") || modified=
     checksum=$(checksum_expected "$image.sha256") || checksum=
     if [[ $size =~ ^[0-9]+$ && -n $expected ]]; then
       ratio=$(awk -v a="$size" -v b="$expected" 'BEGIN { printf "%.1f%% of raw size", 100*a/b }')
@@ -937,8 +1149,8 @@ manage_snapshots() (
   pick_snapshot || return
   files=("$image" "$image.sha256" "$image.manifest.txt" "${image%.img.gz}.log")
   section 'WARNING - SNAPSHOT DELETION' red
-  size=$(stat -c %s -- "$image") || fail 'The selected snapshot disappeared.'
-  modified=$(stat -c %y -- "$image") || fail 'The selected snapshot disappeared.'
+  size=$(gm_core stat -c %s -- "$image") || fail 'The selected snapshot disappeared.'
+  modified=$(gm_core stat -c %y -- "$image") || fail 'The selected snapshot disappeared.'
   field Image "$image" gold
   field Size "$(human_bytes "$size")"
   field Modified "${modified:0:16}"
@@ -972,10 +1184,10 @@ manage_snapshots() (
     stamp=$(delete_entry_stamp "$file") || fail 'Deletion stopped; some sidecars may already have been removed. Inspect the remaining files.'
     [[ $stamp == "${stamps[index]}" ]] || fail 'Deletion stopped; an entry changed. Inspect the remaining files.'
     [[ $stamp != MISSING ]] || continue
-    rm -- "$file" </dev/null || fail 'Deletion stopped; some sidecars may already have been removed. Inspect the remaining files.'
+    gm_core rm -- "$file" </dev/null || fail 'Deletion stopped; some sidecars may already have been removed. Inspect the remaining files.'
   done
   if record=$(verification_path "$image"); then
-    rm -f -- "$record" || warn 'Could not remove the cached verification record.'
+    gm_core rm -f -- "$record" || warn 'Could not remove the cached verification record.'
   fi
   ok 'Snapshot deleted.'
 )
@@ -1019,7 +1231,7 @@ pick_medium() {
     labels+=("$(volume_label "$mount_source")")
     access+=("$(filesystem_access) | $(directory_access "$target")")
     backing+=("$(physical_devices)")
-    free=$(df -B1 --output=avail -- "$target" | awk 'NR == 2 {print $1}') || free=
+    free=$(gm_core df -B1 --output=avail -- "$target" | awk 'NR == 2 {print $1}') || free=
     free_status=$(capacity_status "$free" "$raw_size")
     capacities+=("$free_status")
     if [[ $free_status == 'LOW SPACE' ]]; then low_space=1; fi
@@ -1090,8 +1302,8 @@ browsed_folder_create() (
   [[ . -ef $parent ]] && check_mount "$parent" "$selected_mount" "$selected_key" &&
     [[ $mount_session == "$before" && $(filesystem_access) == 'READ / WRITE' && -w . && -x . ]] ||
     fail 'The parent directory or access changed.'
-  (umask 077; mkdir -m 700 -- "$name") || fail 'Could not create the directory.'
-  [[ $(stat -c %a -- "$name") == 700 ]] || warn 'This filesystem did not apply private mode 0700. Check its mount permissions.'
+  (umask 077; gm_core mkdir -m 700 -- "$name") || fail 'Could not create the directory.'
+  [[ $(gm_core stat -c %a -- "$name") == 700 ]] || warn 'This filesystem did not apply private mode 0700. Check its mount permissions.'
   ok 'Directory created.'
 )
 
@@ -1104,7 +1316,7 @@ browse_destination() {
   pick_medium || return 1
   folder=$selected_mount
   while check_mount "$folder" "$selected_mount" "$selected_key"; do
-    mapfile -d '' -t children < <(find "$folder" -mindepth 1 -maxdepth 1 -type d -print0 | sort -z)
+    mapfile -d '' -t children < <(find "$folder" -mindepth 1 -maxdepth 1 -type d -print0 | gm_core sort -z)
     if (( page >= ${#children[@]} )); then page=0; fi
     last=$((page + per_page))
     if (( last > ${#children[@]} )); then last=${#children[@]}; fi
@@ -1112,7 +1324,7 @@ browse_destination() {
     field 'Current folder' "$folder" cyan
     field Device "$mount_source" cyan
     field Filesystem "$mount_type / $(filesystem_access)"
-    free=$(df -B1 --output=avail -- "$folder" | awk 'NR == 2 {print $1}') || free=
+    free=$(gm_core df -B1 --output=avail -- "$folder" | awk 'NR == 2 {print $1}') || free=
     field Available "$(human_bytes "$free")"
     access=$(directory_access "$folder")
     field 'Directory access' "$access"
@@ -1376,13 +1588,13 @@ cleanup_backup() {
     if (( publishing && ! committed )); then
       for file in "$image" "$image.sha256" "$image.manifest.txt" "$log"; do
         if [[ ! -e $stage/$file ]]; then
-          rm -f -- "$file" || warn "Could not remove incomplete file $file."
+          gm_core rm -f -- "$file" || warn "Could not remove incomplete file $file."
         fi
       done
     fi
-    rm -rf -- "$stage" || warn "Could not remove temporary folder $stage."
+    gm_core rm -rf -- "$stage" || warn "Could not remove temporary folder $stage."
   fi
-  if (( active )); then rm -f -- "$state_dir/active"; fi
+  if (( active )); then gm_core rm -f -- "$state_dir/active"; fi
 }
 
 transfer_samples() {
@@ -1436,7 +1648,7 @@ transfer_samples() {
 }
 
 transfer_display() {
-  if [[ $1 == dd ]]; then tr '\r' '\n' | transfer_samples "$@"
+  if [[ $1 == dd ]]; then gm_core tr '\r' '\n' | transfer_samples "$@"
   else transfer_samples "$@"; fi
 }
 
@@ -1522,9 +1734,9 @@ create_backup() (
   [[ $(filesystem_access) != 'READ ONLY' ]] || fail 'The filesystem is mounted read-only. Select another device.'
   [[ -w . && -x . ]] || fail 'WRITE DENIED. Select or create a writable directory.'
   check_source || fail "The selected source disk changed or is unavailable: $(show_path "$source_device")"
-  source_size=$(as_root blockdev --getsize64 "$source_device") || fail 'Could not read the source disk size.'
+  source_size=$(as_root "$blockdev_path" --getsize64 "$source_device") || fail 'Could not read the source disk size.'
   [[ $source_size =~ ^[1-9][0-9]*$ && $source_size == "$source_size_expected" ]] || fail 'The source disk size changed or is invalid.'
-  free=$(df -B1 --output=avail -- . | awk 'NR == 2 {print $1}') || fail 'Could not check available space.'
+  free=$(gm_core df -B1 --output=avail -- . | awk 'NR == 2 {print $1}') || fail 'Could not check available space.'
   [[ $free =~ ^[1-9][0-9]*$ ]] || fail 'No available space on the destination.'
 
   section 'GOLDEN IMAGE ENGINE' gold
@@ -1554,8 +1766,8 @@ create_backup() (
   [[ $(filesystem_access) != 'READ ONLY' && -w . && -x . ]] ||
     fail 'The destination no longer allows writes.'
   check_source && separate_medium || fail 'Could not reverify the source and destination disks.'
-  if have sfdisk; then
-    partitions=$(as_root sfdisk --dump "$source_device" 2>/dev/null) || partitions='Partition table unavailable.'
+  if [[ -n $sfdisk_path ]]; then
+    partitions=$(as_root "$sfdisk_path" --dump "$source_device" 2>/dev/null) || partitions='Partition table unavailable.'
   else
     partitions='Partition table unavailable.'
   fi
@@ -1565,9 +1777,9 @@ create_backup() (
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  started=$(date -Is)
-  stamp=$(date +%F_%H%M%S)
-  stage=$(mktemp -d -- ".goldenman-$stamp.XXXXXXXX") || fail 'Could not create a staging folder.'
+  started=$(gm_core date -Is)
+  stamp=$(gm_core date +%F_%H%M%S)
+  stage=$(gm_core mktemp -d -- ".goldenman-$stamp.XXXXXXXX") || fail 'Could not create a staging folder.'
   image_host=${system_host//[^A-Za-z0-9._-]/_}
   image_arch=${system_arch//[^A-Za-z0-9._-]/_}
   base="GOLDENMAN_${image_host:0:63}_${image_arch:0:32}_${stamp}_${stage##*.}"
@@ -1589,7 +1801,7 @@ create_backup() (
   pending 'FINAL PUBLICATION'
   have pv && driver=pv
   transfer_started=$SECONDS
-  if [[ $driver == pv ]] || have tr; then
+  if [[ $driver == pv ]] || [[ ${gm_core_path[tr]:-} ]]; then
     coproc TRANSFER_REPORT { transfer_display "$driver" "$source_size" "$transfer_started"; }
     metric_pid=$TRANSFER_REPORT_PID
     report_input=${TRANSFER_REPORT[1]} report_output=${TRANSFER_REPORT[0]}
@@ -1600,11 +1812,11 @@ create_backup() (
     exec {metric_fd}>&2 || fail 'Could not open the transfer progress stream.'
   fi
   if [[ $driver == pv ]]; then
-    as_root dd if="$source_device" bs=4M iflag=fullblock status=none |
+    as_root "${gm_core_path[dd]}" if="$source_device" bs=4M iflag=fullblock status=none |
       pv "${pv_options[@]}" -s "$source_size" 2>&"$metric_fd" |
       gzip -1 > "$stage/$image" || failed=1
   else
-    as_root dd if="$source_device" bs=4M iflag=fullblock status=progress 2>&"$metric_fd" |
+    as_root "${gm_core_path[dd]}" if="$source_device" bs=4M iflag=fullblock status=progress 2>&"$metric_fd" |
       gzip -1 > "$stage/$image" || failed=1
   fi
   exec {metric_fd}>&-
@@ -1614,7 +1826,7 @@ create_backup() (
   section 'VERIFY & PUBLISH'
   processing 'GZIP VERIFICATION / RAW BYTE COUNT'
   printf 'Phase: verifying GZIP and byte count\n' >> "$stage/$log" || fail 'Could not update the log.'
-  raw_size=$(gzip -dc -- "$stage/$image" | wc -c) || fail 'GZIP integrity verification failed.'
+  raw_size=$(gzip -dc -- "$stage/$image" | gm_core wc -c) || fail 'GZIP integrity verification failed.'
   ok 'GZIP VERIFICATION'
   raw_size=${raw_size//[[:space:]]/}
   [[ $raw_size == "$source_size" ]] || fail "Image size mismatch. Expected $source_size bytes, read $raw_size."
@@ -1622,16 +1834,16 @@ create_backup() (
 
   processing 'Computing SHA256...'
   printf 'Phase: computing SHA256\n' >> "$stage/$log" || fail 'Could not update the log.'
-  (cd -- "$stage" && sha256sum -- "$image" > "$image.sha256") || fail 'Could not write the SHA256 checksum.'
+  (cd -- "$stage" && gm_core sha256sum -- "$image" > "$image.sha256") || fail 'Could not write the SHA256 checksum.'
   read -r checksum _ < "$stage/$image.sha256" && [[ $checksum =~ ^[[:xdigit:]]{64}$ ]] ||
     fail 'Could not read the SHA256 checksum.'
   ok 'SHA256 GENERATION'
   processing 'Writing manifest...'
   printf 'Phase: writing manifest\n' >> "$stage/$log" || fail 'Could not update the log.'
-  image_size=$(stat -c %s -- "$stage/$image") || fail 'Could not read the compressed file size.'
+  image_size=$(gm_core stat -c %s -- "$stage/$image") || fail 'Could not read the compressed file size.'
   if ! {
     printf '%s\nStarted: %s\nVerified: %s\nSystem: %s\nHost: %s\nArchitecture: %s\nKernel: %s\n\n' \
-      "$TITLE" "$started" "$(date -Is)" "$system_distro" "$system_host" "$system_arch" "$system_kernel" &&
+      "$TITLE" "$started" "$(gm_core date -Is)" "$system_distro" "$system_host" "$system_arch" "$system_kernel" &&
     printf 'Source device: %s\nSource bytes: %s\nVerified uncompressed bytes: %s\n' \
       "$source_device" "$source_size" "$raw_size" &&
     printf 'Backup filesystem: %s (%s)\nBackup folder: %s\n\n' \
@@ -1653,14 +1865,14 @@ create_backup() (
   publishing=1
   local file
   for file in "$image.sha256" "$image.manifest.txt" "$log"; do
-    mv -nT -- "$stage/$file" "$file" && [[ ! -e $stage/$file ]] ||
+    gm_core mv -nT -- "$stage/$file" "$file" && [[ ! -e $stage/$file ]] ||
       fail "Could not publish $file."
   done
   # Flush the archive data and sidecars before making the image visible.
-  sync -f -- . || fail 'Could not flush backup data to the filesystem.'
-  mv -nT -- "$stage/$image" "$image" && [[ ! -e $stage/$image ]] ||
+  gm_core sync -f -- . || fail 'Could not flush backup data to the filesystem.'
+  gm_core mv -nT -- "$stage/$image" "$image" && [[ ! -e $stage/$image ]] ||
     fail 'Could not publish the image.'
-  sync -f -- . || fail 'Could not flush the completed backup.'
+  gm_core sync -f -- . || fail 'Could not flush the completed backup.'
   [[ . -ef $selected_dir ]] && check_mount "$selected_dir" "$selected_mount" "$selected_key" &&
     [[ $mount_session == "$selected_session" ]] ||
     fail 'The backup folder changed while publishing the image.'
@@ -1680,7 +1892,7 @@ create_backup() (
 
 safe_log_tail() {
   local line
-  tail -n "$1" -- "$2" | while IFS= read -r line || [[ -n $line ]]; do
+  gm_core tail -n "$1" -- "$2" | while IFS= read -r line || [[ -n $line ]]; do
     printf '  %s\n' "$(show_path "$line")"
   done
 }
@@ -1708,7 +1920,7 @@ monitor_frame() (
       if [[ ! -f $log ]]; then log="${job[4]}.log"; fi
       image="${job[3]}/${job[4]}.img.gz"
       if [[ ! -f $image ]]; then image="${job[4]}.img.gz"; fi
-      if [[ -f $image ]]; then size=$(stat -c %s -- "$image") || size=; fi
+      if [[ -f $image ]]; then size=$(gm_core stat -c %s -- "$image") || size=; fi
       if [[ -f $log && ! -L $log ]]; then
         while IFS= read -r record; do
           case $record in
@@ -1718,11 +1930,11 @@ monitor_frame() (
           esac
         done < "$log"
       fi
-      if [[ -n $started ]] && start_epoch=$(date -d "$started" +%s) && [[ $start_epoch =~ ^[0-9]+$ ]]; then
+      if [[ -n $started ]] && start_epoch=$(gm_core date -d "$started" +%s) && [[ $start_epoch =~ ^[0-9]+$ ]]; then
         printf -v now '%(%s)T' -1
         if (( now >= start_epoch )); then elapsed=$(duration "$((now - start_epoch))"); fi
       fi
-      free=$(df -B1 --output=avail -- . | awk 'NR == 2 {print $1}') || free=
+      free=$(gm_core df -B1 --output=avail -- . | awk 'NR == 2 {print $1}') || free=
       field Source "$source"
       field Stage "$phase" blue
       field 'Compressed size' "$(human_bytes "$size")"
@@ -1856,85 +2068,118 @@ package_guidance() {
   else info "Install these packages or their equivalents: $packages"; fi
 }
 
+app_core=(cat date df du mkdir mktemp mv numfmt rm sha256sum sort stat sync tail uname wc dd)
+app_commands=(findmnt lsblk flock find gzip awk)
+
+resolve_dependencies() {
+  local tool missing=0
+  if ! gm_prepare_root_path; then
+    error 'Could not establish a trusted command path for the root session.'
+    return 1
+  fi
+  for tool in "${app_core[@]}"; do
+    if [[ $tool == dd ]]; then gm_resolve "$tool" trusted || missing=1
+    else gm_resolve "$tool" || missing=1; fi
+  done
+  gm_resolve stty || :
+  gm_resolve tr || :
+  for tool in "${app_commands[@]}"; do
+    if ! have "$tool"; then error "Missing command: $tool"; missing=1; fi
+  done
+  if ! blockdev_path=$(gm_trusted_command blockdev); then
+    error 'Trusted blockdev executable unavailable. Install or update util-linux.'
+    missing=1
+  fi
+  sfdisk_path=$(gm_trusted_command sfdisk) || sfdisk_path=
+  if (( EUID != 0 )) && ! elevate=$(gm_trusted_command sudo) && ! elevate=$(gm_trusted_command doas); then
+    error 'Trusted sudo or doas executable required to read a source disk as a regular user.'
+    missing=1
+  fi
+  (( missing == 0 ))
+}
+
+report_resolution() {
+  local elevation=${elevate:-Unavailable}
+  if (( EUID == 0 )); then elevation='Already root'; fi
+  gm_report "${app_core[@]}" stty tr
+  printf 'Privileged command paths:\n  %-12s %s\n  %-12s %s\n  %-12s %s\n' \
+    blockdev "${blockdev_path:-Unavailable}" sfdisk "${sfdisk_path:-Unavailable (optional)}" \
+    elevation "$elevation"
+}
+
+check_util_linux() {
+  local details missing=0
+  if have findmnt &&
+      ! findmnt -knrv -o ID,TARGET,SOURCE,FSTYPE,MAJ:MIN,UUID,FSROOT,FS-OPTIONS,VFS-OPTIONS >/dev/null; then
+    error 'Update util-linux. findmnt does not support the required Linux mount queries.'
+    missing=1
+  fi
+  if have lsblk && { ! lsblk -snrpo NAME,MAJ:MIN,TYPE,WWN >/dev/null ||
+      ! lsblk -bdnro SIZE,SERIAL >/dev/null; }; then
+    error 'Update util-linux. lsblk does not support the required Linux topology queries.'
+    missing=1
+  fi
+  if have flock; then
+    details=$(flock --help 2>/dev/null) || details=
+    if [[ $details != *--conflict-exit-code* ]]; then error 'The util-linux version of flock is required.'; missing=1; fi
+  fi
+  (( missing == 0 ))
+}
+
 check_dependencies() {
-  local tool version core_version util_version details missing=0
-  if (( BASH_VERSINFO[0] < 4 || ( BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
-    error 'Bash 4.4 or newer is required.'
+  local util_version
+  if ! resolve_dependencies; then
+    report_resolution
+    gm_coreutils_guidance
     package_guidance
     return 1
   fi
-  for tool in findmnt lsblk flock blockdev df du find sort numfmt dd gzip wc sha256sum stat sync \
-      mktemp mv awk date uname ls tail mkdir rm; do
-    if ! have "$tool"; then error "Missing command: $tool"; missing=1; fi
-  done
-  if (( EUID == 0 )); then elevate=
-  elif have sudo; then elevate=sudo
-  elif have doas; then elevate=doas
-  else error 'sudo or doas is required to read a source disk as a regular user.'; missing=1; fi
-  if (( missing )); then package_guidance; return 1; fi
-
-  core_version=$(sort --version 2>/dev/null) || core_version=
-  if [[ $core_version =~ GNU\ coreutils\)\ ([0-9]+)\.([0-9]+) ]] &&
-      (( BASH_REMATCH[1] > 8 || ( BASH_REMATCH[1] == 8 && BASH_REMATCH[2] >= 24) )); then
-    for tool in date df du mktemp mv numfmt sort stat sync; do
-      version=$("$tool" --version 2>/dev/null) || version=
-      if [[ $version != *'GNU coreutils'* ]]; then error "GNU $tool is required on PATH."; missing=1; fi
-    done
-  else
-    error 'GNU coreutils 8.24 or newer is required on PATH.'
-    missing=1
-  fi
-  if ! findmnt -knrv -o ID,TARGET,SOURCE,FSTYPE,MAJ:MIN,UUID,FSROOT,FS-OPTIONS,VFS-OPTIONS >/dev/null ||
-      ! lsblk -snrpo NAME,MAJ:MIN,TYPE,WWN >/dev/null ||
-      ! lsblk -bdnro SIZE,SERIAL >/dev/null; then
-    error 'Update util-linux. findmnt or lsblk does not support the required Linux mount and topology queries.'
-    missing=1
-  fi
-  details=$(flock --help 2>/dev/null) || details=
-  if [[ $details != *--conflict-exit-code* ]]; then error 'The util-linux version of flock is required.'; missing=1; fi
-  if (( missing )); then package_guidance; return 1; fi
-
+  if [[ $1 == report ]]; then report_resolution; fi
+  if ! check_util_linux; then package_guidance; return 1; fi
   if [[ $1 == report ]]; then
     util_version=$(findmnt --version 2>/dev/null) || util_version='findmnt version unavailable'
-    printf 'Bash %s\n%s\n%s\n' "$BASH_VERSION" "${core_version%%$'\n'*}" "${util_version%%$'\n'*}"
+    printf 'Bash %s\n%s\n' "$BASH_VERSION" "${util_version%%$'\n'*}"
     if have pv; then info 'Progress viewer: pv'; else info 'Progress viewer: dd (optional package: pv)'; fi
     ok 'Required tools are available.'
   fi
 }
 
 build_info() {
-  local distro architecture kernel core=N/A util=N/A progress=N/A digest=N/A output file=${BASH_SOURCE[0]}
-  distro=$(system_name) || distro=N/A
-  architecture=$(uname -m 2>/dev/null) || architecture=N/A
-  kernel=$(uname -r 2>/dev/null) || kernel=N/A
-  if output=$(sort --version 2>/dev/null) && [[ $output =~ GNU\ coreutils\)\ ([0-9]+([.][0-9]+)+) ]]; then
-    core=${BASH_REMATCH[1]}
+  local distro=N/A architecture=N/A kernel=N/A util=N/A progress=N/A digest=N/A output
+  local file=${BASH_SOURCE[0]} blockdev_path='' sfdisk_path='' elevate=''
+  if [[ $OSTYPE == linux* ]] && resolve_dependencies; then check_util_linux || :; fi
+  if [[ ${gm_core_path[uname]:-} ]]; then
+    distro=$(system_name) || distro=N/A
+    architecture=$(gm_core uname -m 2>/dev/null) || architecture=N/A
+    kernel=$(gm_core uname -r 2>/dev/null) || kernel=N/A
+    if output=$(findmnt --version 2>/dev/null) && [[ $output =~ util-linux[[:blank:]]+([^[:space:]]+) ]]; then
+      util=${BASH_REMATCH[1]}
+    fi
+    if have pv; then progress=pv; elif [[ ${gm_core_path[dd]:-} ]]; then progress=dd; fi
   fi
-  if output=$(findmnt --version 2>/dev/null) && [[ $output =~ util-linux[[:blank:]]+([^[:space:]]+) ]]; then
-    util=${BASH_REMATCH[1]}
-  fi
-  if have pv; then progress=pv; elif have dd; then progress=dd; fi
   if [[ $file != */* && ! -f $file ]]; then file=$(type -P -- "$file") || file=; fi
-  if [[ -f $file && -r $file ]] && have sha256sum && output=$(sha256sum < "$file") &&
+  if [[ -f $file && -r $file && ${gm_core_path[sha256sum]:-} ]] && output=$(gm_core sha256sum < "$file") &&
       [[ ${output%% *} =~ ^[[:xdigit:]]{64}$ ]]; then
     digest=${output%% *}
   fi
   printf '%-14s : %s\n' \
-    Product 'GROTAXE Golden Image Manager' Version "$VERSION" Build "PATCH #$REVISION" \
+    Product 'GROTAXE Golden Image Manager' Version "$VERSION" Build "$REVISION" \
     OS "$distro" Architecture "$architecture" Kernel "$kernel" Bash "$BASH_VERSION" \
-    Coreutils "$core" util-linux "$util" 'Progress tool' "$progress" SHA256 "$digest"
+    util-linux "$util" 'Progress tool' "$progress" SHA256 "$digest"
+  report_resolution
 }
 
 help_text() {
   printf '%s\n\n' "$TITLE"
-  cat <<'HELP'
+  local line
+  while IFS= read -r line; do printf '%s\n' "$line"; done <<'HELP'
 Usage: goldenman [--compact] [--theme orange|green|amber|plain]
        goldenman --version | --build-info | --check-dependencies | --help
 
 Create, inspect, verify or delete full Linux disk images. The dashboard also
 reports storage usage and monitors an active backup.
 
-Requires Bash 4.4+, GNU coreutils, util-linux, findutils, gzip and awk.
+Requires Bash 4.4+, GNU Coreutils 8.24+, util-linux, findutils, gzip and awk.
 sudo or doas is required for raw disk reads from a regular account.
 pv is optional; GNU dd provides the fallback.
 --build-info reports the internal revision, tool versions and script SHA256.
@@ -1969,8 +2214,7 @@ main() {
     shift
   done
   [[ $OSTYPE == linux* ]] || fail 'Run goldenman on Linux.'
-  theme_init
-  local choice boot_id state_dir invocation_dir invocation_mount='' invocation_key='' elevate
+  local choice boot_id state_dir invocation_dir invocation_mount='' invocation_key='' elevate='' blockdev_path='' sfdisk_path=''
   local auto_source='' auto_number='' auto_wwn='' auto_capacity=''
   local current_dir current_mount current_key current_state
   local session_dir='' session_mount='' session_key='' dashboard_token='' dashboard_count=''
@@ -1978,15 +2222,16 @@ main() {
   local -a disks=() disk_numbers=() disk_wwns=()
   check_dependencies "$mode" || return 1
   [[ $mode == report ]] && return 0
+  theme_init
   IFS= read -r -d '' invocation_dir < <(physical_directory .) || fail 'Could not resolve the invocation directory.'
   read -r boot_id < /proc/sys/kernel/random/boot_id || fail 'Could not read the Linux boot ID.'
   if [[ . -ef $invocation_dir ]] && read_mount "$invocation_dir"; then
     invocation_mount=$mount_path invocation_key=$mount_key
   fi
   system_distro=$(system_name) || system_distro=Linux
-  system_arch=$(uname -m) || system_arch=unknown
-  system_kernel=$(uname -r) || system_kernel=unknown
-  system_host=$(uname -n) || system_host=unknown
+  system_arch=$(gm_core uname -m) || system_arch=unknown
+  system_kernel=$(gm_core uname -r) || system_kernel=unknown
+  system_host=$(gm_core uname -n) || system_host=unknown
   if root_disks && (( ${#disks[@]} == 1 )); then
     auto_source=${disks[0]} auto_number=${disk_numbers[0]} auto_wwn=${disk_wwns[0]}
     auto_capacity=$(lsblk -bdnro SIZE -- "$auto_source") || auto_capacity=
@@ -1997,7 +2242,7 @@ main() {
     state_dir="$HOME/.local/state"
   fi
   state_dir="${state_dir%/}/grotaxe-goldenman"
-  (umask 077; mkdir -p -- "$state_dir") || fail 'Could not create the settings directory.'
+  (umask 077; gm_core mkdir -p -- "$state_dir") || fail 'Could not create the settings directory.'
   while true; do
     load_destination
     dashboard
