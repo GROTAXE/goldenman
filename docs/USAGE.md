@@ -20,22 +20,54 @@ On Ubuntu 26.04 with uutils as the default, install the [GNU Coreutils package](
 sudo apt install bash gnu-coreutils util-linux findutils diffutils gzip mawk sudo
 ```
 
-Other distributions may use different package names. GOLDENMAN prefers compatible standard names for each utility, then tries `gnu`- and `g`-prefixed names. It searches `PATH` and common GNU tool directories such as `/usr/lib/gnu-coreutils/bin`. Privileged commands must resolve to trusted system paths. Run `goldenman --check-dependencies` for validation or `goldenman --build-info` for build and tool details. The resolution mode describes the selected GNU executable names. `STANDARD` uses standard names, `PREFIXED` uses prefixed names and `MIXED` uses both.
+Other distributions may use different package names. GOLDENMAN prefers compatible standard names for each utility, then tries `gnu`- and `g`-prefixed names. It searches `PATH` and common GNU tool directories such as `/usr/lib/gnu-coreutils/bin`. Privileged commands must resolve to trusted system paths. GNU and uutils can coexist with the system's existing command names and settings.
 
 ## Installation
 
-Review the downloaded files and verify the checksums against a trusted copy of `SHA256SUMS` from the release. Checksums alone do not authenticate the publisher.
+Extract the ZIP from [GitHub Releases](https://github.com/GROTAXE/goldenman/releases/latest). Open a terminal in the extracted directory, review the files and verify the checksums against a trusted copy of `SHA256SUMS` from the release. Checksums alone do not authenticate the publisher.
 
 ```sh
 sha256sum -c SHA256SUMS
+```
+
+On Ubuntu with uutils, use `/usr/bin/gnusha256sum -c SHA256SUMS` to verify the files with GNU Coreutils. The installer selects its own GNU checksum tool.
+
+### First installation
+
+Run the dependency check before installing.
+
+```sh
 bash install.sh --check
 bash install.sh
 goldenman --version
 ```
 
-The installer does not install dependencies or read or write raw disk contents; the dependency check queries Linux device and mount metadata. It leaves an identical installed executable unchanged and refuses to replace a different file by default. After checking the existing executable and stopping all GOLDENMAN sessions, use `bash install.sh --replace` for an intentional update. This preserves a verified rollback copy and prints its path.
+The dependency check queries Linux device and mount metadata. It runs without installing packages or accessing raw disk contents. The installer recognizes an identical executable and refuses to replace a different file unless asked explicitly.
 
-On Ubuntu with uutils, use `/usr/bin/gnusha256sum -c SHA256SUMS` if you want to use GNU for the independent release checksum check. The installer selects its own verified GNU checksum tool.
+### Upgrade an existing installation
+
+Check the extracted release before replacing the installed command. Once the check passes, wait for any active backup to finish and close all GOLDENMAN sessions.
+
+```sh
+bash install.sh --check
+bash ./goldenman --build-info
+```
+
+Run the upgrade and check the installed version.
+
+```sh
+bash install.sh --replace
+goldenman --version
+goldenman --check-dependencies
+```
+
+The installer verifies the replacement and prints the path to its verified rollback copy. Run the new version as the same regular user to keep using your existing per-user settings.
+
+### Check GNU Coreutils resolution
+
+Run `goldenman --check-dependencies` to see which executables were selected, or `goldenman --build-info` to include build and tool details. The resolution mode describes the selected GNU executable names. `STANDARD` uses standard names, `PREFIXED` uses prefixed names and `MIXED` uses both. In each mode, check the selected version and command paths. If a required GNU tool is missing, install the applicable package from [Requirements](#requirements) and run the check again.
+
+### Manual installation and removal
 
 For manual installation, first ensure the destination does not contain an unrelated executable:
 
@@ -68,8 +100,6 @@ goldenman --theme amber
 NO_COLOR=1 goldenman
 ```
 
-For a compatibility check before upgrading an existing installation, run `bash ./install.sh --check` and `bash ./goldenman --build-info` from the extracted candidate directory. The repository test `python3 tests/coreutils_compat.py` runs simulated Linux layouts using temporary files and locally available GNU executables.
-
 ## Image format
 
 Each published backup consists of `GOLDENMAN_*.img.gz`, its `.img.gz.sha256` and `.img.gz.manifest.txt` sidecars, and a matching `.log`. The archive contains the selected block device's RAW bytes compressed with GZIP. It is not a file-level or deduplicated backup. SHA-256 checks integrity; it does not authenticate or encrypt the image.
@@ -82,6 +112,6 @@ For consistency, prefer offline imaging of a quiescent, unmounted source using s
 
 Images and sidecars may expose sensitive information including credentials and host metadata; GZIP does not encrypt. Use trusted storage with suitable access control and encryption if required. The in-app lock coordinates operations sharing the same application state directory, not every external process or user. Snapshot deletion is irreversible and multi-file deletion is not atomic. Keep independent copies of critical data.
 
-Full-device imaging and independent checksum verification succeeded on physical RISC-V64 hardware during development. The final executable has not undergone another full physical backup, and physical restore/boot testing remains outstanding. Active-monitor rendering has not been revalidated on physical hardware during a full backup with the final executable. Do not treat archive integrity as proof of a bootable or application-consistent recovery.
+Full-device imaging and independent checksum verification succeeded with v0.1.0 on physical RISC-V64 hardware during development. The v0.1.1 dependency, installer and device-detection checks used simulated ARM64, RISC-V64 and AMD64 Linux layouts. GNU `dd` and SHA-256 were also tested on temporary regular files. Physical testing of v0.1.1 and recovery boot testing remain outstanding. Archive integrity alone does not establish a bootable or application-consistent recovery.
 
 See the [security policy](../SECURITY.md) for reporting and additional safety considerations.

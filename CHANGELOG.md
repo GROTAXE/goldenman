@@ -6,6 +6,8 @@
 - Use validated absolute paths for privileged disk reads and installation commands.
 - Report the default implementation, selected GNU versions, resolution mode and executable paths in dependency and build diagnostics.
 
+For an existing installation, run the dependency check from the extracted v0.1.1 release before replacing the current executable. See the [upgrade instructions](docs/USAGE.md#upgrade-an-existing-installation).
+
 ## [0.1.0] — Initial public release
 
 - Full-device RAW + GZIP imaging with integrity checks and SHA-256 checksums.

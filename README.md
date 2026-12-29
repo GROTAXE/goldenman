@@ -28,7 +28,7 @@ It brings disk detection, storage safety checks, imaging, verification and backu
 
 ## Installation
 
-Download and extract the release, or clone the repository. From its root directory, review the files and run:
+Download and extract the [latest release ZIP](https://github.com/GROTAXE/goldenman/releases/latest), or clone the repository. From its root directory, review the files and run:
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -42,7 +42,7 @@ Launch as your regular user:
 goldenman
 ```
 
-The installer checks dependencies and installs to `/usr/local/bin/goldenman`. On Ubuntu 26.04 with uutils as the default, install the `gnu-coreutils` package if the GNU commands are missing. GOLDENMAN finds the `gnu`-prefixed commands automatically. See the [usage guide](docs/USAGE.md) for package commands, updates and manual installation.
+The installer checks dependencies and installs to `/usr/local/bin/goldenman`. On Ubuntu 26.04 with uutils as the default, install the `gnu-coreutils` package if the GNU commands are missing. GOLDENMAN finds the `gnu`-prefixed commands automatically. See the [usage guide](docs/USAGE.md#requirements) for package commands and the [upgrade instructions](docs/USAGE.md#upgrade-an-existing-installation) if GOLDENMAN is already installed.
 
 ## Quick Start
 
