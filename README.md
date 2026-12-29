@@ -4,7 +4,7 @@
 
 **Golden Image Manager — lightweight Linux system imaging and backup management.**
 
-[![Version](https://img.shields.io/badge/version-0.1.1-orange)](CHANGELOG.md) [![Platform](https://img.shields.io/badge/platform-Linux-555555)](#compatibility) [![Language](https://img.shields.io/badge/language-Bash-555555)](#compatibility)
+[![Version](https://img.shields.io/badge/version-0.1.2-orange)](CHANGELOG.md) [![Platform](https://img.shields.io/badge/platform-Linux-555555)](#compatibility) [![Language](https://img.shields.io/badge/language-Bash-555555)](#compatibility)
 
 [Why GOLDENMAN?](#why-goldenman) · [Features](#features) · [Installation](#installation) · [Quick Start](#quick-start) · [Compatibility](#compatibility) · [Documentation](#documentation)
 
@@ -54,7 +54,7 @@ The installer checks dependencies and installs to `/usr/local/bin/goldenman`. On
 ## Compatibility
 
 - Linux, Bash 4.4+, GNU Coreutils 8.24+ and compatible standard Linux utilities. Standard and prefixed GNU executables can be used together. Run `goldenman --check-dependencies` or `goldenman --build-info` to see the selected versions and executable paths.
-- Physical imaging was demonstrated with v0.1.0 on Ubuntu 24.04 LTS / RISC-V64 (Orange Pi RV2). The v0.1.1 compatibility changes were exercised with simulated Linux device layouts.
+- Physical imaging was demonstrated with v0.1.0 on Ubuntu 24.04 LTS / RISC-V64 (Orange Pi RV2). The GNU Coreutils compatibility checks use simulated ARM64, RISC-V64 and AMD64 Linux layouts.
 - Local terminals and SSH sessions with a PTY; `pv` and `tput` are optional.
 
 ## Documentation

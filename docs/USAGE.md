@@ -6,7 +6,7 @@
 
 ## Requirements
 
-Linux with Bash 4.4+, GNU Coreutils 8.24+, util-linux, findutils, gzip, awk and sudo or doas for privileged disk reads from an ordinary account. The installer also uses `cmp` from diffutils. Optional tools include `pv` for transfer progress and `tput` for terminal display. Use a separately mounted physical backup disk with a writable directory.
+Linux with Bash 4.4+, GNU Coreutils 8.24+, util-linux, GNU findutils with `/usr/bin/find`, gzip, awk and sudo or doas for privileged disk reads from an ordinary account. The installer also uses `cmp` from diffutils. Optional tools include `pv` for transfer progress and `tput` for terminal display. Use a separately mounted physical backup disk with a writable directory.
 
 On Debian or Ubuntu with GNU Coreutils as the default, install any missing packages with:
 
@@ -21,6 +21,8 @@ sudo apt install bash gnu-coreutils util-linux findutils diffutils gzip mawk sud
 ```
 
 Other distributions may use different package names. GOLDENMAN prefers compatible standard names for each utility, then tries `gnu`- and `g`-prefixed names. It searches `PATH` and common GNU tool directories such as `/usr/lib/gnu-coreutils/bin`. Privileged commands must resolve to trusted system paths. GNU and uutils can coexist with the system's existing command names and settings.
+
+Both scripts establish trust through the distribution’s root-owned GNU `/usr/bin/find` before testing GNU `stat` and `readlink` in `/usr/bin` or `/bin`. Standard and GNU-prefixed names can be mixed. If bootstrap fails, check the named utility and the ownership and permissions of its executable path, parent directories and symlink targets. The installer reports `cmp` separately once that trust check passes.
 
 ## Installation
 
@@ -112,6 +114,6 @@ For consistency, prefer offline imaging of a quiescent, unmounted source using s
 
 Images and sidecars may expose sensitive information including credentials and host metadata; GZIP does not encrypt. Use trusted storage with suitable access control and encryption if required. The in-app lock coordinates operations sharing the same application state directory, not every external process or user. Snapshot deletion is irreversible and multi-file deletion is not atomic. Keep independent copies of critical data.
 
-Full-device imaging and independent checksum verification succeeded with v0.1.0 on physical RISC-V64 hardware during development. The v0.1.1 dependency, installer and device-detection checks used simulated ARM64, RISC-V64 and AMD64 Linux layouts. GNU `dd` and SHA-256 were also tested on temporary regular files. Physical testing of v0.1.1 and recovery boot testing remain outstanding. Archive integrity alone does not establish a bootable or application-consistent recovery.
+Full-device imaging and independent checksum verification succeeded with v0.1.0 on physical RISC-V64 hardware during development. The v0.1.2 dependency, installer and device-detection checks used simulated ARM64, RISC-V64 and AMD64 Linux layouts. GNU `dd` and SHA-256 were also tested on temporary regular files. Physical testing of v0.1.2 and recovery boot testing remain outstanding. Archive integrity alone does not establish a bootable or application-consistent recovery.
 
 See the [security policy](../SECURITY.md) for reporting and additional safety considerations.

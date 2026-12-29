@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.2] — GNU trust bootstrap (GM-COMPAT-002)
+
+- Bootstrap trust using the distribution’s GNU find at `/usr/bin/find` before probing standard or GNU-prefixed `stat` and `readlink` in fixed system directories. Validate root ownership, permissions and symlink hops before running a candidate.
+- Report bootstrap failures directly. The installer checks `cmp` from diffutils after trust is established.
+
 ## [0.1.1] — GNU Coreutils coexistence (GM-COMPAT-001)
 
 - Resolve each GNU Coreutils 8.24+ command individually, including Ubuntu's `gnu`-prefixed programs and mixed GNU/uutils setups.

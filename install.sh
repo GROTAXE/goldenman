@@ -9,7 +9,7 @@ ok() { printf '[OK] %s\n' "$*"; }
 mode=${1:-install}
 [[ $# -le 1 ]] || fail 'Usage: bash install.sh [--check | --replace | --help]'
 case "$mode" in
-  --help|-h) printf '%s\n' 'GOLDENMAN v0.1.1 — local installer' 'Usage: bash install.sh [--check | --replace]' 'Default: install to /usr/local/bin/goldenman; refuse to overwrite a different file.' '--check: verify local payload and dependencies without installing.' '--replace: explicitly allow replacement; keep a rollback copy.'; exit 0 ;;
+  --help|-h) printf '%s\n' 'GOLDENMAN v0.1.2 — local installer' 'Usage: bash install.sh [--check | --replace]' 'Default: install to /usr/local/bin/goldenman; refuse to overwrite a different file.' '--check: verify local payload and dependencies without installing.' '--replace: explicitly allow replacement; keep a rollback copy.'; exit 0 ;;
   install|--check|--replace) ;;
   *) fail 'Unknown option. See --help.' ;;
 esac
@@ -20,7 +20,7 @@ declare -A gm_core_path=() gm_core_version=() gm_core_kind=() gm_default_kind=()
 gm_system_dirs=(/usr/bin /bin /usr/sbin /sbin /usr/local/bin /usr/local/sbin
   /usr/lib/gnu-coreutils /usr/lib/gnu-coreutils/bin /usr/lib/coreutils /usr/lib/coreutils/bin
   /usr/libexec/gnu-coreutils /usr/libexec/coreutils)
-gm_stat='' gm_readlink='' gm_trust_ready=0
+gm_stat='' gm_readlink='' gm_trust_ready=0 gm_trust_error=''
 
 gm_version() {
   local banner=$1 first=${1%%$'\n'*}
@@ -38,67 +38,102 @@ gm_supported_version() {
   (( 10#$major > 8 || (10#$major == 8 && 10#$minor >= 24) ))
 }
 
-# Fixed, OS-managed bootstrap paths. Use only the small stat/readlink
-# interface needed for metadata, even if the vendor default is uutils.
+# The OS-managed find binary is the bootstrap anchor. Validate each path
+# component without following it first, including every hop of a symlink.
+gm_trust_find=/usr/bin/find
+gm_bootstrap_dirs=(/usr/bin /bin)
+
+gm_system_path() {
+  case $1 in
+    /usr/*|/bin|/bin/*|/sbin|/sbin/*|/opt/*|/nix/store/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+gm_walk_trusted_path() {
+  local rest=${1#/} parent='' part member data owner mode kind target
+  local links=0
+  while [[ -n $rest ]]; do
+    part=${rest%%/*}
+    if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=''; fi
+    case $part in
+      ''|.) continue ;;
+      ..) parent=${parent%/*}; continue ;;
+    esac
+    member=$parent/$part
+    data=$("$gm_trust_find" -P "$member" -maxdepth 0 -printf '%U %m %y %l.' 2>/dev/null) || return 1
+    IFS=' ' read -r owner mode kind target <<< "$data"
+    [[ $owner == 0 && $mode =~ ^[0-7]{1,4}$ ]] || return 1
+    if [[ $kind == l ]]; then
+      target=${data#* l }
+      target=${target%.}
+      [[ -n $target && $target != *[[:cntrl:]]* ]] || return 1
+      links=$((links + 1))
+      (( links <= 40 )) || return 1
+      if [[ $target == /* ]]; then parent=''; fi
+      rest=$target${rest:+/$rest}
+    else
+      (( (8#$mode & 8#022) == 0 )) || return 1
+      [[ -z $rest || $kind == d ]] || return 1
+      parent=$member
+    fi
+  done
+  printf '%s' "${parent:-/}"
+}
+
+gm_trusted_path() {
+  local path=$1 real
+  gm_system_path "$path" || return 1
+  case $path/ in *"/../"*|*"/./"*|*"//"*|*[[:cntrl:]]*) return 1 ;; esac
+  real=$(gm_walk_trusted_path "$path") || return 1
+  gm_system_path "$real" && printf '%s' "$real"
+}
+
 gm_system_probe() {
-  local tool=$1 dir prefix file result
-  for dir in /usr/bin /bin; do
+  local tool=$1 dir prefix file real banner version result
+  for dir in "${gm_bootstrap_dirs[@]}"; do
     for prefix in gnu '' g; do
       file="$dir/$prefix$tool"
       [[ -f $file && -x $file ]] || continue
+      real=$(gm_trusted_path "$file") || continue
+      # Keep the installed name for vendor multicall binaries.
+      banner=$("$file" --version 2>/dev/null) || continue
+      version=$(gm_version "$banner") && gm_supported_version "$version" || continue
       case $tool in
-        readlink) result=$("$file" -e -- / 2>/dev/null) && [[ $result == / ]] || continue ;;
-        stat) result=$("$file" -L -c '%u %a' -- / 2>/dev/null) &&
-          [[ $result =~ ^0[[:blank:]][0-7]{1,4}$ ]] || continue ;;
+        readlink) result=$("$file" -f -- "$file" 2>/dev/null) && [[ $result == "$real" ]] || continue ;;
+        stat) result=$("$file" -L -c '%u %a' -- "$file" 2>/dev/null) &&
+          [[ $result =~ ^0[[:blank:]]([0-7]{1,4})$ ]] &&
+          (( (8#${BASH_REMATCH[1]} & 8#022) == 0 )) || continue ;;
       esac
       printf '%s' "$file"
-      return
+      return 0
     done
   done
   return 1
 }
 
-gm_trusted_path() {
-  local path=$1 real member metadata owner mode count=0
-  local -a members=()
-  [[ $path == /* && -n $gm_stat && -n $gm_readlink ]] || return 1
-  case $path in
-    /usr/*|/bin|/bin/*|/sbin|/sbin/*|/opt/*|/nix/store/*) ;;
-    *) return 1 ;;
-  esac
-  case $path/ in *"/../"*|*"/./"*|*"//"*) return 1 ;; esac
-  real=$("$gm_readlink" -e -- "$path" 2>/dev/null) || return 1
-  case $real in
-    /usr/*|/bin|/bin/*|/sbin|/sbin/*|/opt/*|/nix/store/*) ;;
-    *) return 1 ;;
-  esac
-  for member in "$real" "${path%/*}"; do
-    while [[ -n $member && $member != / ]]; do
-      members+=("$member")
-      member=${member%/*}
-    done
-  done
-  members+=(/)
-  metadata=$("$gm_stat" -L -c '%u %a' -- "${members[@]}" 2>/dev/null) || return 1
-  while read -r owner mode; do
-    [[ $owner == 0 && $mode =~ ^[0-7]{1,4}$ ]] && (( (8#$mode & 8#022) == 0 )) || return 1
-    count=$((count + 1))
-  done <<< "$metadata"
-  (( count == ${#members[@]} )) || return 1
-  printf '%s' "$real"
-}
-
 gm_init_trust() {
   (( gm_trust_ready )) && return 0
-  gm_readlink=$(gm_system_probe readlink) && gm_stat=$(gm_system_probe stat) || return 1
-  # Keep the anchored command name for vendor multicall binaries.
-  gm_trusted_path "$gm_readlink" >/dev/null && gm_trusted_path "$gm_stat" >/dev/null || return 1
+  gm_trust_error='Trusted GNU find required at /usr/bin/find to validate system paths.'
+  local metadata directory
+  [[ -f $gm_trust_find && -x $gm_trust_find && ! -L $gm_trust_find ]] || return 1
+  # The fixed anchor and its OS-managed ancestors must also pass ownership and mode checks.
+  for directory in / /usr /usr/bin "$gm_trust_find"; do
+    metadata=$("$gm_trust_find" -P "$directory" -maxdepth 0 -printf '%U %m' 2>/dev/null) || return 1
+    [[ $metadata =~ ^0[[:blank:]]([0-7]{1,4})$ ]] &&
+      (( (8#${BASH_REMATCH[1]} & 8#022) == 0 )) || return 1
+  done
+  gm_trust_error='Trusted GNU readlink 8.24+ required in /usr/bin or /bin (readlink or gnureadlink).'
+  gm_readlink=$(gm_system_probe readlink) || return 1
+  gm_trust_error='Trusted GNU stat 8.24+ required in /usr/bin or /bin (stat or gnustat).'
+  gm_stat=$(gm_system_probe stat) || return 1
+  gm_trust_error=''
   gm_trust_ready=1
 }
 
 gm_prepare_root_path() {
-  (( EUID == 0 )) || return 0
   gm_init_trust || return 1
+  (( EUID == 0 )) || return 0
   local dir real safe=''
   local -a inherited=()
   IFS=: read -r -a inherited <<< "${PATH:-}"
@@ -136,7 +171,7 @@ gm_resolve() {
   gm_default_kind[$tool]=UNKNOWN
   gm_core_error[$tool]='GNU Coreutils 8.24+ executable unavailable'
   if [[ $scope == trusted ]] && ! gm_init_trust; then
-    gm_core_error[$tool]='System stat/readlink trust probes unavailable'
+    gm_core_error[$tool]=$gm_trust_error
     return 1
   fi
   default=$(type -P -- "$tool" 2>/dev/null) || default=
@@ -222,7 +257,7 @@ gm_coreutils_guidance() {
 }
 # END shared GNU Coreutils resolver
 
-gm_prepare_root_path || fail 'Could not establish a trusted command path for the root session.'
+gm_prepare_root_path || fail "${gm_trust_error:-Could not establish a trusted command path for the root session.}"
 installer_core=(sha256sum install mktemp mv rm)
 missing=0
 for cmd in "${installer_core[@]}"; do gm_resolve "$cmd" trusted || missing=1; done
@@ -241,7 +276,7 @@ base=${BASH_SOURCE[0]%/*}
 [[ $base != "${BASH_SOURCE[0]}" ]] || base=.
 base=$(cd -P -- "$base" && pwd -P)
 source_file="$base/goldenman"
-expected=e3b1af8ed6ab8fda14dc448eab551eee06ee0e133e922e19e6c9526825fbe73d
+expected=f0c1a9963218045638a04f757306e6d2d9a9ccb565a84e78c79513836ad328ef
 [[ -f $source_file && ! -L $source_file ]] || fail 'Local goldenman file missing or is a symbolic link.'
 actual=$(gm_core sha256sum < "$source_file") || fail 'Could not hash the local payload.'
 [[ ${actual%% *} == "$expected" ]] || fail 'Payload checksum mismatch.'

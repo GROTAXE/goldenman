@@ -33,7 +33,7 @@ def shell(code, cwd, env, inputs='', status=0):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30,
     )
     if result.returncode != status:
-        raise AssertionError(f'{code}: expected {status}, got {result.returncode}\n{result.stdout}')
+        raise AssertionError(f'{code[:1]}: expected {status}, got {result.returncode}\n{result.stdout}')
     return result.stdout
 
 
@@ -74,23 +74,45 @@ def resolver(text):
 
 
 def linux_copy(text):
-    text = substitute(text, '[[ $OSTYPE == linux* ]]', 'true')
+    text = text.replace('[[ $OSTYPE == linux* ]]', 'true')
     text = re.sub(r'^gm_system_dirs=\(.*?\)$', 'gm_system_dirs=("$FIXTURE/trusted")', text,
                   flags=re.M | re.S)
-    # Isolate the installed guest's trust roots from the host filesystem.
-    start = text.index('gm_trusted_path() {')
-    finish = text.index('gm_prepare_root_path() {', start)
-    assert 'gm_init_trust() {' in text[start:finish]
-    return text[:start] + """gm_trusted_path() {
-  case $1 in "$FIXTURE"/trusted|"$FIXTURE"/trusted/*|"$FIXTURE"/alternate/*|"$FIXTURE"/local-bin)
-    printf '%s' "$1" ;;
-    *) return 1 ;;
-  esac
-}
+    text = substitute(text, 'gm_trust_find=/usr/bin/find', 'gm_trust_find="$FIXTURE/metadata-find"')
+    text = substitute(text, 'gm_bootstrap_dirs=(/usr/bin /bin)', 'gm_bootstrap_dirs=("$FIXTURE/trusted")')
+    return substitute(text, '    /usr/*|/bin|', '''    "$FIXTURE"/trusted|"$FIXTURE"/trusted/*|"$FIXTURE"/alternate|"$FIXTURE"/alternate/*|"$FIXTURE"/local-bin|/usr/*|/bin|''')
 
-gm_init_trust() { return 0; }
+# Model root ownership in the guest while honoring real modes and symlink hops.
+METADATA_FIND = r"""
+import os
+from pathlib import Path
+import stat
+import sys
 
-""" + text[finish:]
+_, flag, name, depth, zero, output_flag, format_string = sys.argv
+assert (flag, depth, zero, output_flag) == ('-P', '-maxdepth', '0', '-printf')
+path = Path(name)
+metadata = path.lstat()
+fixture = Path(os.environ['FIXTURE'])
+mode = stat.S_IMODE(metadata.st_mode) if fixture in path.parents else 0o755
+owner = 1000 if path.name == 'wrong-owner' else 0
+kind = 'l' if path.is_symlink() else 'd' if path.is_dir() else 'f'
+target = os.readlink(path) if kind == 'l' else ''
+data = f'{owner} {mode:o}'
+if format_string == '%U %m %y %l.':
+    data += f' {kind} {target}.'
+else:
+    assert format_string == '%U %m'
+sys.stdout.write(data)
+"""
+
+def stat_probe(name):
+    if name != 'stat':
+        return ''
+    return """if [[ $1 == -L && $2 == -c && $3 == '%u %a' ]]; then
+  printf '0 755\\n'
+  exit
+fi
+"""
 
 
 LINUX_TOOLS = r"""
@@ -192,6 +214,7 @@ def exercise(fixture, mode, arch, disk, binaries):
     backup = fixture / 'Backup Folder'
     for folder in (trusted, alternate, untrusted, backup, fixture / 'dev', fixture / 'local-bin'):
         folder.mkdir(parents=True)
+    executable(fixture / 'metadata-find', f'#!{sys.executable}\n' + METADATA_FIND)
     (fixture / 'boot').write_text('boot-fixture\n')
     (fixture / 'os-release').write_text('PRETTY_NAME="Fixture Linux 26.04"\nVERSION_ID=26.04\n')
     for name in (disk, disk + 'p1', 'sda', 'sda1'):
@@ -204,11 +227,14 @@ printf '%s (uutils coreutils) 0.10.0\n' "${0##*/}"
     for command, real in binaries.items():
         name = command
         folder = trusted
-        rust_default = mode in ('prefixed', 'missing', 'old', 'untrusted')
+        rust_default = mode in ('prefixed', 'missing', 'old', 'untrusted', 'missing-probes', 'missing-stat')
         rust_default |= mode == 'mixed' and command in ('dd', 'mv', 'stat')
         if rust_default:
             executable(trusted / command, simulated_rust)
             name = 'gnu' + command
+        if (mode == 'missing-probes' and command in ('stat', 'readlink') or
+                mode == 'missing-stat' and command == 'stat'):
+            continue
         if mode == 'missing' and command == 'sha256sum':
             continue
         if mode == 'old' and command == 'dd':
@@ -220,17 +246,19 @@ printf '%s (uutils coreutils) 0.10.0\n' "${0##*/}"
             # Standard GNU is outside the simulated default system directory.
             folder = alternate
         override = f'if [[ $1 == -m ]]; then printf "%s\\n" {arch}; exit; fi\n' if command == 'uname' else ''
-        executable(folder / name, bash_start + override + f'exec {shlex.quote(str(real))} "$@"\n')
+        if mode == 'prefixed' and command == 'readlink':
+            # v0.1.1 rejected an otherwise usable pair if this unrelated probe failed.
+            override += 'if [[ $1 == -e && ${!#} == / ]]; then exit 1; fi\n'
+        executable(folder / name, bash_start + override + stat_probe(command) + f'exec {shlex.quote(str(real))} "$@"\n')
 
-    shim = executable(fixture / 'linux-tools', f'#!{sys.executable}\n' + LINUX_TOOLS)
     elevation = 'doas' if mode == 'mixed' else 'sudo'
     for name in ('findmnt', 'lsblk', 'flock', 'blockdev', elevation):
-        (trusted / name).symlink_to(shim)
+        executable(trusted / name, f'#!{sys.executable}\n' + LINUX_TOOLS)
     # Precede the usable escalation executable with an unsafe lookalike.
     executable(untrusted / 'sudo', bash_start + 'exit 96\n')
     for name in ('awk', 'find', 'gzip', 'cmp'):
-        (trusted / name).symlink_to(shutil.which(name))
-    (trusted / 'bash').symlink_to(BASH)
+        executable(trusted / name, bash_start + f'exec {shlex.quote(shutil.which(name))} "$@"\n')
+    executable(trusted / 'bash', bash_start + f'exec {shlex.quote(BASH)} "$@"\n')
     app = linux_copy(APP)
     app = substitute(app, '/proc/sys/kernel/random/boot_id', '"$FIXTURE/boot"')
     app = substitute(app, '/etc/os-release /usr/lib/os-release', '"$FIXTURE/os-release"')
@@ -244,6 +272,13 @@ printf '%s (uutils coreutils) 0.10.0\n' "${0##*/}"
                FIXTURE=str(fixture), FIXTURE_DISK=disk, XDG_STATE_HOME=str(fixture / 'state'),
                TERM='dumb', NO_COLOR='1')
     report = [str(app_path), '--check-dependencies']
+    if mode in ('missing-probes', 'missing-stat'):
+        probe = 'readlink' if mode == 'missing-probes' else 'stat'
+        for args in (report, [str(installer_path), '--check']):
+            output = shell(args, backup, env, status=1)
+            require(output, f'Trusted GNU {probe} 8.24+ required')
+            assert 'cmp' not in output and 'blockdev' not in output
+        return
     if mode in ('missing', 'old', 'untrusted'):
         output = shell(report, backup, env, status=1)
         message = {
@@ -269,9 +304,9 @@ printf '%s (uutils coreutils) 0.10.0\n' "${0##*/}"
         require(output, 'Default Coreutils implementation: GNU', str(trusted / 'dd'))
     if mode == 'mixed':
         require(output, str(alternate / 'sort'), str(trusted / 'gnumv'))
-    require(shell([str(app_path), '--version'], backup, env), 'v.0.1.1')
+    require(shell([str(app_path), '--version'], backup, env), 'v.0.1.2')
     require(shell([str(app_path), '--help'], backup, env), 'Usage: goldenman')
-    require(shell([str(app_path), '--build-info'], backup, env), 'GM-COMPAT-001', arch,
+    require(shell([str(app_path), '--build-info'], backup, env), 'GM-COMPAT-002', arch,
             f'Runtime resolution mode: {resolved_mode}', hashlib.sha256(app.encode()).hexdigest())
     require(shell(report, backup, dict(env, BAD_FINDMNT='1'), status=1), 'findmnt does not support')
     require(shell([str(app_path), '--build-info'], backup, dict(env, BAD_FINDMNT='1')),
@@ -281,10 +316,10 @@ printf '%s (uutils coreutils) 0.10.0\n' "${0##*/}"
             'CREATE GOLDEN IMAGE', 'LIVE MONITOR', 'EXIT', str(fixture / 'dev' / disk), str(backup),
             'Fixture Linux 26.04', arch, 'ONLINE')
     check = shell([str(installer_path), '--check'], backup, env)
-    require(check, 'Installer dependency resolution', 'Local release verified.')
+    require(check, 'Installer dependency resolution', 'Local release verified.', str(trusted / 'cmp'))
     target = fixture / 'local-bin' / 'goldenman'
     assert not target.exists() and not (fixture / 'privileged.log').exists()
-    require(shell([str(installer_path)], backup, env), 'Installed:', 'v.0.1.1')
+    require(shell([str(installer_path)], backup, env), 'Installed:', 'v.0.1.2')
     assert target.read_bytes() == app_path.read_bytes()
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
     require(shell([str(installer_path)], backup, env), 'This exact build is already installed.')
@@ -316,29 +351,49 @@ def main():
     shell(['-n', 'install.sh'], ROOT, os.environ)
     with tempfile.TemporaryDirectory(prefix='goldenman-compat-') as scratch:
         temp = Path(scratch).resolve()
-        trust = resolver(APP) + '''
-gm_stat=$1 gm_readlink=$2
-gm_trusted_path /usr/bin/true || exit 2
-if gm_trusted_path "$3"; then exit 3; fi
-if gm_trusted_path /usr/bin/../bin/true; then exit 4; fi
-gm_stat=$4
-if gm_trusted_path /usr/bin/true; then exit 5; fi
-gm_stat=$5
-if gm_trusted_path /usr/bin/true; then exit 6; fi
-gm_supported_version 8.24 || exit 7
-if gm_supported_version 8.23; then exit 8; fi
+        trust = temp / 'trust'
+        trust.mkdir()
+        (trust / 'trusted').mkdir()
+        (trust / 'untrusted').mkdir()
+        executable(trust / 'metadata-find', f'#!{sys.executable}\n' + METADATA_FIND)
+        launcher = f'#!{BASH}\n'
+        for name in ('stat', 'readlink'):
+            executable(trust / 'trusted' / name, launcher + stat_probe(name) + f'exec {shlex.quote(str(binaries[name]))} "$@"\n')
+            executable(trust / 'untrusted' / ('gnu' + name), launcher + 'exit 96\n')
+        unsafe = executable(trust / 'trusted' / 'gnustat', launcher + 'printf "unsafe executed" > "$FIXTURE/bad"\n')
+        unsafe.chmod(0o775)
+        target = executable(trust / 'trusted' / 'bad-target', launcher +
+                            'printf "unsafe executed" > "$FIXTURE/bad"\n')
+        target.chmod(0o777)
+        (trust / 'trusted' / 'gnureadlink').symlink_to('bad-target')
+        parent = trust / 'trusted' / 'unsafe-parent'
+        parent.mkdir(mode=0o777)
+        parent.chmod(0o777)
+        executable(parent / 'tool', launcher + 'exit 96\n')
+        (trust / 'trusted' / 'indirect').symlink_to('unsafe-parent/tool')
+        executable(trust / 'trusted' / 'wrong-owner', launcher + 'exit 96\n')
+        executable(trust / 'trusted' / 'cmp', launcher + 'exit 0\n')
+        executable(trust / 'untrusted' / 'cmp', launcher + 'printf "unsafe executed" > "$FIXTURE/bad"\n')
+        code = substitute(linux_copy(resolver(APP)), '  (( EUID == 0 )) || return 0', '  :') + r'''
+gm_init_trust && [[ $gm_stat == "$FIXTURE/trusted/stat" && $gm_readlink == "$FIXTURE/trusted/readlink" ]] || exit 2
+[[ $(gm_trusted_command cmp) == "$FIXTURE/trusted/cmp" ]] || exit 3
+gm_prepare_root_path && [[ $PATH == "$FIXTURE/trusted" ]] || exit 8
+for name in gnustat gnureadlink wrong-owner unsafe-parent/tool indirect ../trusted/cmp; do
+  if gm_trusted_path "$FIXTURE/trusted/$name"; then exit 4; fi
+done
+[[ ! -e $FIXTURE/bad ]] || exit 5
+gm_supported_version 8.24 || exit 6
+if gm_supported_version 8.23; then exit 7; fi
 '''
-        unsafe = executable(temp / 'unsafe', f'#!{BASH}\nexit 0\n')
-        metadata = '#!' + BASH + "\nshift 4\nfor path; do printf '%s\\n' "
-        owner = executable(temp / 'wrong-owner', metadata + "'1000 755'; done\n")
-        writable = executable(temp / 'writable', metadata + "'0 775'; done\n")
-        shell(['-c', trust, 'trust-test', str(binaries['stat']), str(binaries['readlink']),
-               str(unsafe), str(owner), str(writable)], temp, os.environ)
+        shell(['-c', code], trust, dict(os.environ, FIXTURE=str(trust),
+              PATH=os.pathsep.join(map(str, (trust / 'untrusted', trust / 'trusted')))))
         print('PASS: shared resolver, syntax and trusted-path rejection', flush=True)
         for mode, arch, disk in (
             ('standard', 'riscv64', 'mmcblk2'),
             ('prefixed', 'aarch64', 'nvme0n1'),
             ('mixed', 'x86_64', 'nvme0n1'),
+            ('missing-probes', 'aarch64', 'nvme0n1'),
+            ('missing-stat', 'x86_64', 'nvme0n1'),
             ('missing', 'aarch64', 'nvme0n1'),
             ('old', 'x86_64', 'nvme0n1'),
             ('untrusted', 'aarch64', 'nvme0n1'),
